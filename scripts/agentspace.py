@@ -178,12 +178,26 @@ def main(argv=None):
     mapcheck = sub.add_parser("map-check", help="check map freshness, dependencies and paths")
     mapcheck.add_argument("root")
     mapcheck.add_argument("project_id")
+    compile_cmd = sub.add_parser("compile", help="compile a task prompt locally, without executing it")
+    compile_cmd.add_argument("root")
+    compile_cmd.add_argument("project_id")
+    compile_cmd.add_argument("--task", required=True)
+    compile_cmd.add_argument("--ai", choices=("ChatGPT", "Claude", "Codex", "Other / local"), default="Other / local")
+    compile_cmd.add_argument("--mode", choices=("Analysis", "Planning", "Implementation"), default="Analysis")
+    compile_cmd.add_argument("--feature", default="")
+    compile_cmd.add_argument("--skill", action="append", default=[])
+    compile_cmd.add_argument("--no-tests", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
             created, skipped = initialize(args.root)
             print(f"PASS: created {created} files; preserved {skipped} existing files")
             print("Connect your AI file tools and use prompts/START.txt in the private root.")
+            return 0
+        if args.command == "compile":
+            from desktop_core import compile_task
+            print(compile_task(args.root, args.project_id, args.task, args.ai, args.mode,
+                               args.skill, args.feature, not args.no_tests))
             return 0
         if args.command in ("map", "map-check"):
             from desktop_core import load_feature_map, check_feature_map, find_features, feature_routes

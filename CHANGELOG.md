@@ -2,6 +2,11 @@
 
 ## Unreleased — v0.3.0-dev
 
+- Add a local Prompt Compiler task mode in desktop and CLI, with registered checkpoint, target AI hints, execution scope, optional feature/skill routes and verification requirements. Clear task input on project switching; preserve explicit save and publication boundaries.
+- Document multi-project, local-first BYOAI product direction and proposed V4–V6 roadmap.
+- Invalidate old prompt previews when task or AI inputs change; preserve task input when the same project is reselected and clear it on actual project/workspace changes.
+- Add compiler regression coverage and a comparative benchmark plan; extend the optional desktop smoke test.
+
 - Bundle an optional DevSpace configuration GUI with a separate launch action and bilingual remote-work setup guides. DevSpace itself is installed independently.
 
 - Add optional Markdown feature maps with scoped source paths, keyword search, dependency routes, session checks and focused read-only prompts in CLI and desktop.

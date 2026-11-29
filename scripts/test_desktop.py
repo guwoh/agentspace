@@ -5,7 +5,7 @@ import unittest
 import zipfile
 
 from agentspace import initialize, verify
-from desktop_core import (MODES, backup, create_demo, filter_projects, make_prompt, project_files, read_text,
+from desktop_core import (MODES, compile_task, backup, create_demo, filter_projects, make_prompt, project_files, read_text,
                           load_feature_map, check_feature_map, find_features, feature_routes, make_feature_prompt,
                           registry, restore, save_skill, skills)
 
@@ -49,7 +49,7 @@ class DesktopTests(unittest.TestCase):
             registry(" ")
 
     def test_prompts(self):
-        for mode in MODES:
+        for mode in (m for m in MODES if m != "Compile task"):
             pid = "new-site" if mode == "New project" else "demo-site"
             result = make_prompt(self.root, pid, mode, project_root="demo-root")
             self.assertIn(pid, result)
@@ -57,6 +57,61 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("explicitly request save context", make_prompt(self.root, "demo-site", "Save context"))
         self.assertIn("Do not modify files", make_prompt(self.root, "demo-site", "Overview"))
         self.assertIn("Wait before executing", make_prompt(self.root, "demo-site"))
+
+    def test_compile_task_modes_and_providers(self):
+        for provider in ("ChatGPT", "Claude", "Codex", "Other / local"):
+            for mode in ("Analysis", "Planning", "Implementation"):
+                prompt = compile_task(self.root, "demo-site", "Inspect timing", provider, mode)
+                self.assertIn("Target AI: " + provider, prompt)
+                self.assertIn("Task mode: " + mode, prompt)
+                self.assertIn("2030-01-01-01", prompt)
+                self.assertIn("Inspect timing", prompt)
+                self.assertIn("unless separately authorized", prompt)
+        self.assertIn("Run relevant permitted tests", compile_task(
+            self.root, "demo-site", "Fix timing", task_mode="Implementation"))
+        self.assertNotIn("Run relevant permitted tests", compile_task(
+            self.root, "demo-site", "Fix timing", task_mode="Implementation", require_tests=False))
+
+    def test_compile_task_rejects_invalid_inputs(self):
+        for pid, intent, provider, mode in (
+            ("unknown", "Task", "ChatGPT", "Analysis"),
+            ("demo-site", " ", "ChatGPT", "Analysis"),
+            ("demo-site", "Task", "unknown", "Analysis"),
+            ("demo-site", "Task", "ChatGPT", "unknown"),
+        ):
+            with self.assertRaises(ValueError):
+                compile_task(self.root, pid, intent, provider, mode)
+
+    def test_compile_task_feature_routing_and_stale_map(self):
+        demo = create_demo(self.base / "demo")
+        prompt = compile_task(demo, "demo-robot", "Inspect driver", feature="driver",
+                              selected_skills=["demo-review"])
+        self.assertIn("skills/demo-review/SKILL.md", prompt)
+        self.assertIn("workspace:contexts/demo-robot/CURRENT.md#Decisions", prompt)
+        index = demo / "contexts/INDEX.md"
+        index.write_text(index.read_text(encoding="utf-8").replace("2030-01-01-01", "2030-01-01-02"), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            compile_task(demo, "demo-robot", "Inspect driver", feature="driver")
+
+    def test_compile_task_does_not_write_or_read_unrelated_context(self):
+        import hashlib
+        demo = create_demo(self.base / "demo")
+        other = demo / "contexts" / "unrelated-project"
+        other.mkdir()
+        (other / "CURRENT.md").write_text("UNRELATED-FICTIONAL-CONTEXT", encoding="utf-8")
+        def snapshot():
+            return {p.relative_to(demo).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in demo.rglob("*") if p.is_file()}
+        before = snapshot()
+        prompt = compile_task(demo, "demo-robot", "Inspect driver", feature="driver")
+        self.assertNotIn("UNRELATED-FICTIONAL-CONTEXT", prompt)
+        self.assertNotIn("unrelated-project", prompt)
+        self.assertEqual(snapshot(), before)
+        with self.assertRaises(ValueError):
+            compile_task(demo, "demo-robot", "Inspect", feature="missing")
+        with self.assertRaises(ValueError):
+            compile_task(demo, "demo-robot", "x" * 12001)
+        self.assertEqual(snapshot(), before)
 
     def test_demo_workspace(self):
         demo = create_demo(self.base / "demo")

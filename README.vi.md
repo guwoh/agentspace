@@ -10,6 +10,16 @@ AgentSpace là không gian làm việc AI mã nguồn mở giúp tích lũy bộ
 
 > Nhánh phát triển v0.3.0-dev có DevSpace GUI, Feature Map, Quick Resume và demo tương tác. Bản public đầu tiên là [v0.2.0](https://github.com/guwoh/agentspace/releases/tag/v0.2.0). Chưa xác nhận bộ cài, DPI nhiều màn hình và chuyển giao giữa các client thực tế.
 
+## Định hướng: Your projects. Your context. Your AI.
+
+AgentSpace hướng đến cá nhân quản lý nhiều dự án kỹ thuật dài hạn với AI; một dự án nhỏ có thể không cần thêm công cụ. Mã nguồn mở MIT, local-first, Bring Your Own AI (BYOAI), không thu thêm phí thuê bao AgentSpace, không yêu cầu API trả phí cho chức năng local cơ bản và không giới hạn số dự án bằng cơ chế thương mại. AI, API tùy chọn và hạ tầng remote vẫn có thể phát sinh chi phí.
+
+- V4 (đang phát triển): quản lý workspace, chuyển dự án, xem context, Prompt Compiler local và CLI.
+- V5 (đề xuất): adapter AI, session/checkpoint tùy chọn, tích hợp DevSpace sâu hơn.
+- V6 (đề xuất): sinh prompt hỗ trợ AI, kiểm tra context lỗi thời, lịch sử prompt và benchmark.
+
+Đây là các giai đoạn định hướng, không phải số phiên bản phát hành. Không tuyên bố tính năng độc quyền hoặc vượt trội khi chưa có benchmark. Hoan nghênh phản hồi và đóng góp mã nguồn mở.
+
 ## Hai ứng dụng hỗ trợ một quy trình làm việc
 
 | AgentSpace Desktop | DevSpace GUI |
@@ -85,7 +95,7 @@ Chọn dự án (hoặc tạo prompt cho dự án mới), chọn Resume, ấn Ge
 | --- | --- |
 | Projects | Tìm kiếm, chọn dự án và sao chép prompt tiếp quản một lần bấm |
 | Feature Map | Tra chức năng, đường dẫn nguồn, phụ thuộc và sinh prompt tập trung |
-| Prompt Studio | Tiếp quản, lưu, tổng quan, bàn giao, cập nhật skill và dự án mới |
+| Prompt Compiler | Các prompt tiếp quản/lưu/bàn giao; Compile task theo yêu cầu, AI, checkpoint, Feature Map và skill |
 | Context & History | Đọc brief, context đầy đủ và snapshot |
 | Skills | Tạo, sửa skill Markdown riêng |
 | Connections | Mở AI client, DevSpace GUI và kiểm tra executable DevSpace |

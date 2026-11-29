@@ -14,6 +14,24 @@ AgentSpace is an open-source, local-first workspace for AI-assisted projects. Bu
 
 > **Development branch:** v0.3.0-dev includes DevSpace GUI, Feature Map, Quick Resume and an interactive fictional demo. The first published source preview is [v0.2.0](https://github.com/guwoh/agentspace/releases/tag/v0.2.0). Native builds, multi-monitor DPI and real cross-client handoff still require acceptance testing.
 
+## Vision: your projects, your context, your AI
+
+AgentSpace targets people managing several long-running projects with AI: individual developers, researchers and engineers. A small single-project workflow may not need another tool.
+
+**Open source · Local-first · Bring your own AI.** AgentSpace has no additional subscription, no mandatory paid API for its core local features, and no artificial project-count limit. Your AI provider, optional API usage and remote infrastructure may still cost money.
+
+Rather than replace task trackers or coding assistants, AgentSpace aims to connect project state, relevant context and the instructions needed to resume work across AI sessions. Similar tools exist; the benefits of this combination still need comparative benchmarks.
+
+### Roadmap (planning stages, not release numbers)
+
+| Stage | Scope | Status |
+| --- | --- | --- |
+| V4 | Workspace Manager, project switching, context viewer, local Prompt Compiler, CLI | In progress; existing desktop and task compiler form the foundation |
+| V5 | AI adapters, session management, optional checkpoints, deeper DevSpace integration | Proposed |
+| V6 | Optional AI-assisted prompt compilation, context validation, benchmark and prompt history | Proposed |
+
+We welcome feedback on multi-project workflows, handoff quality and reducing setup friction. Team permissions and shared workspaces are future considerations, not current features.
+
 ## Two desktop tools, one workflow
 
 | AgentSpace Desktop | DevSpace GUI |
@@ -89,12 +107,22 @@ No AI API key is needed by AgentSpace itself. Clipboard prompts are not sent aut
 | --- | --- |
 | Projects | Search and browse the private registry, then copy a resume prompt in one click |
 | Feature Map | Search feature IDs and keywords, follow dependency routes, validate paths and copy a focused read-only prompt |
-| Prompt Studio | Generate resume, save, overview, handover, skill-update and new-project prompts |
+| Prompt Compiler | Generate resume, save, overview, handover, skill-update and new-project prompts; compile a task with AI, scope, checkpoint and optional feature/skill routes |
 | Context & History | Read brief, full handoff and saved snapshots |
 | Skills | Create and edit private Markdown skill definitions |
 | Connections | Open AI clients, launch the optional DevSpace configuration GUI, and check the local executable |
 | Backup & Settings | Back up and restore private text records; adjust text size using buttons or keyboard shortcuts |
 | CLI | Initialize, list, check and generate startup prompts without the GUI |
+
+## Prompt Compiler (development)
+
+Select a registered project, choose **Compile task**, enter the task, choose Analysis, Planning or Implementation, and optionally provide a feature ID and selected skills. Preview and copy the result. The compiler uses local rules and references to authorized project files, not a paid AI API; it does not embed the full project history, send prompts, execute tasks or save context. Feature routes require a valid, current map. Changing projects clears the task input.
+
+```bash
+python3 -B scripts/agentspace.py compile ~/work/agentspace-private demo-site --task "Review the design" --ai Codex --mode Analysis
+```
+
+Use a real registered project ID. Provider-specific instructions are lightweight hints, not automated AI adapters. Never place secrets in task text or prompts.
 
 ## How it works
 

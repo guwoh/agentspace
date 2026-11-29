@@ -12,7 +12,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog, font
 import webbrowser
 
 from agentspace import initialize, verify
-from desktop_core import (AI_LINKS, MODES, backup, create_demo, filter_projects, make_prompt, project_files,
+from desktop_core import (AI_LINKS, MODES, TASK_MODES, compile_task, backup, create_demo, filter_projects, make_prompt, project_files,
                           load_feature_map, check_feature_map, find_features, feature_routes, make_feature_prompt,
                           read_text, registry, restore, root_path, save_skill, skills)
 
@@ -34,6 +34,9 @@ class Desktop:
         self.provider = tk.StringVar(value="ChatGPT")
         self.mode = tk.StringVar(value="Resume")
         self.new_root = tk.StringVar()
+        self.task_mode = tk.StringVar(value="Analysis")
+        self.task_feature = tk.StringVar()
+        self.task_tests = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value="Choose a private workspace to begin.")
         self.selected_file = None
         self.loaded_skill = None
@@ -48,6 +51,13 @@ class Desktop:
         self.font_size = 10
         self._setup_style()
         self._build()
+        self.task_project = self.project_id.get()
+        self.project_id.trace_add("write", lambda *_: self.on_task_project_changed())
+        for var in (self.provider, self.mode, self.new_root, self.task_mode,
+                    self.task_feature, self.task_tests):
+            var.trace_add("write", lambda *_: self.invalidate_prompt())
+        self.task_text.bind("<<Modified>>", self.on_task_modified)
+        self.skill_list.bind("<<ListboxSelect>>", lambda _: self.invalidate_prompt(), add="+")
         self.window.update_idletasks()
         self.fit_initial_window()
         self.search.trace_add("write", lambda *_: self.guard(self.render_projects))
@@ -155,7 +165,7 @@ class Desktop:
         tabs = self.tabs = ttk.Notebook(self.window, width=1, height=1)
         tabs.pack(fill="both", expand=True, padx=18, pady=(0, 10))
         self.page_views = []
-        for label, builder in (("Projects", self.build_projects), ("Prompts", self.build_prompt),
+        for label, builder in (("Projects", self.build_projects), ("Prompt Compiler", self.build_prompt),
                                ("History", self.build_history), ("Skills", self.build_skills),
                                ("Connect", self.build_connections), ("Settings", self.build_backup),
                                ("Feature map", self.build_features)):
@@ -277,12 +287,25 @@ class Desktop:
                 self.project_combo = combo
                 combo.bind("<<ComboboxSelected>>", lambda _: self.guard(self.choose_prompt_project))
             else:
-                combo.bind("<<ComboboxSelected>>", lambda _: self.guard(self.generate))
+                combo.bind("<<ComboboxSelected>>", lambda _: self.show_text(self.prompt_text, ""))
         new = ttk.Frame(page)
         new.pack(fill="x", pady=5)
         ttk.Label(new, text="Project root (new project only)").pack(side="left")
         ttk.Entry(new, textvariable=self.new_root).pack(side="left", fill="x", expand=True, padx=8)
         self.button(new, "Browse", self.browse_new_root, side="left")
+        task = ttk.LabelFrame(page, text="Compile task — local, no AI API", padding=8)
+        task.pack(fill="x", pady=5)
+        options = ttk.Frame(task)
+        options.pack(fill="x")
+        ttk.Combobox(options, textvariable=self.task_mode, values=TASK_MODES,
+                     state="readonly", width=16).pack(side="left")
+        ttk.Label(options, text="Feature ID (optional)").pack(side="left", padx=8)
+        ttk.Entry(options, textvariable=self.task_feature, width=18).pack(side="left", fill="x", expand=True)
+        ttk.Checkbutton(task, text="Include verification requirements", variable=self.task_tests).pack(anchor="w")
+        self.task_text = tk.Text(task, height=3, wrap="word")
+        self.task_text.pack(fill="x", pady=4)
+        ttk.Label(task, text="Enter a task, then select Compile task above. Review before copying.",
+                  wraplength=620).pack(anchor="w")
         ttk.Label(page, text="Optional skills — select one or more in the Skills tab.",
                   style="Muted.TLabel").pack(anchor="w", pady=6)
         buttons = ttk.Frame(page)
@@ -543,6 +566,7 @@ class Desktop:
         self.loaded_root = root
         if changed_workspace:
             self.project_id.set("")
+            self.clear_task()
             self.new_root.set("")
             self.mode.set("Resume")
         self.guide.configure(text=("DEMO • Fictional robot project. Try Start project, Generate & copy, history and context check. "
@@ -616,7 +640,8 @@ class Desktop:
         if self.mode.get() == "New project":
             self.mode.set("Resume")
         self.refresh_history()
-        self.generate()
+        if self.mode.get() != "Compile task":
+            self.generate()
 
     def select_project(self):
         chosen = self.tree.selection()
@@ -666,9 +691,39 @@ class Desktop:
         self.show_text(self.prompt_text, "")
         self.status.set("Enter the project root and generate a prompt. Registration happens on first explicit save.")
 
+    def invalidate_prompt(self):
+        self.show_text(self.prompt_text, "")
+
+    def on_task_modified(self, event=None):
+        if self.task_text.edit_modified():
+            self.task_text.edit_modified(False)
+            self.invalidate_prompt()
+
+    def on_task_project_changed(self):
+        pid = self.project_id.get()
+        if pid != self.task_project:
+            self.task_project = pid
+            self.clear_task()
+
+    def clear_task(self):
+        self.task_text.delete("1.0", "end")
+        self.task_text.edit_modified(False)
+        self.task_feature.set("")
+        self.task_mode.set("Analysis")
+        self.task_tests.set(True)
+        self.show_text(self.prompt_text, "")
+
     def generate(self):
-        result = make_prompt(self.active_root(), self.project_id.get().strip(), self.mode.get(),
-                             self.selected_skills(), self.new_root.get())
+        self.invalidate_prompt()
+        self.task_text.edit_modified(False)
+        if self.mode.get() == "Compile task":
+            result = compile_task(self.active_root(), self.project_id.get().strip(),
+                                  self.task_text.get("1.0", "end-1c"), self.provider.get(),
+                                  self.task_mode.get(), self.selected_skills(),
+                                  self.task_feature.get(), self.task_tests.get())
+        else:
+            result = make_prompt(self.active_root(), self.project_id.get().strip(), self.mode.get(),
+                                 self.selected_skills(), self.new_root.get())
         self.show_text(self.prompt_text, result)
         self.status.set("Demo prompt only. No AI request sent." if self.demo_active else "Prompt generated locally. No AI request sent.")
         return result
@@ -803,6 +858,33 @@ def main():
             app.quick_resume()
             assert "demo-robot" in window.clipboard_get()
             assert "demo-review" in window.clipboard_get()
+            app.mode.set("Compile task")
+            app.provider.set("Codex")
+            app.task_mode.set("Implementation")
+            app.task_feature.set("driver")
+            app.task_text.insert("1.0", "Inspect fictional motor driver")
+            window.update()
+            compiled = app.generate()
+            assert "Target AI: Codex" in compiled and "Inspect fictional motor driver" in compiled
+            assert "demo-review" in compiled and "Run relevant permitted tests" in compiled
+            app.copy_prompt()
+            assert window.clipboard_get() == compiled
+            app.provider.set("Claude")
+            assert not app.prompt_text.get("1.0", "end-1c").strip()
+            assert "Target AI: Claude" in app.generate()
+            app.task_text.insert("end", " again")
+            window.update()
+            assert not app.prompt_text.get("1.0", "end-1c").strip()
+            app.project_id.set("another-fictional-project")
+            assert not app.task_text.get("1.0", "end-1c").strip()
+            assert not app.task_feature.get() and app.task_mode.get() == "Analysis"
+            app.project_id.set("demo-robot")
+            try:
+                app.generate()
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Blank task must be rejected")
             app.tabs.select(0)
             app.search.set("missing")
             window.update()

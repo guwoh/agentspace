@@ -14,7 +14,7 @@ Run `python3 -B scripts/test_devspace_gui.py -v`. Tests use fictional temporary 
 
 ## Desktop checks
 
-Run `python3 -B scripts/test_desktop.py -v` for registry, prompts, skills, demo isolation, duplicate project rejection, project search, blank workspace rejection and backup/restore tests. Run `python3 -B scripts/desktop.py --smoke-test` with a display; it checks demo, search, quick copy and scrollable page dimensions at 800x540 using 10, 12 and 16 pt settings. Manually verify AI links, skill editing, backup restoration and actual cross-monitor scaling on each platform. See [desktop guide](DESKTOP.md).
+Run `python3 -B scripts/test_desktop.py -v` for registry, prompts, skills, demo isolation, duplicate project rejection, project search, blank workspace rejection and backup/restore tests. Compiler tests cover provider and mode selection, feature dependencies, stale maps, input validation, absence of unrelated context in the output and unchanged workspace files. Run `python3 -B scripts/desktop.py --smoke-test` with a display; it checks demo, search, quick copy, compiler preview and clipboard, input-change invalidation, project-switch reset, blank-task rejection and scrollable page dimensions at 800x540 using 10, 12 and 16 pt settings. Manually verify AI links, skill editing, backup restoration and actual cross-monitor scaling on each platform. See [desktop guide](DESKTOP.md).
 
 ## Manual handoff acceptance
 Use a private throwaway project, not real work:
@@ -32,3 +32,7 @@ Use a private throwaway project, not real work:
 12. Switch to a second fictional project and verify that the AI reads only the context for that project.
 
 Do not claim step 8 passed based on rereading files in the same conversation. No cross-account or platform compatibility claim is implied by the package checks.
+
+## Comparative benchmark plan (not measured)
+
+Use five fictional projects with equivalent saved decisions and tasks. Counterbalance the order of manual prompting versus AgentSpace on the same AI model and tool permissions. Record time to prepare instructions, time until correct project identification and first verified action, input tokens where reported, recovered decisions against an answer key, and wrong-project reads or edits. Repeat across at least two AI clients and after a delayed resume. Report median and range, failures, sample size, model versions and whether the comparison used native AI memory. Separate local prompt compilation latency from end-to-end model performance. Do not infer token savings from prompt character count alone. No comparative performance claim is made yet.

@@ -31,7 +31,7 @@ Select a project, then open Feature map. Search feature IDs, names or keywords, 
 ## Main actions
 
 - Projects: search by project ID or name, browse registered projects, copy a resume prompt directly or inspect the selected context. Enable Show folder-only to inspect legacy/unregistered folders (including redirects); they are not counted as registered projects. Ctrl+F focuses project search.
-- Prompt studio: choose Resume, Save context, Overview, Handover, Update skills or New project. Generate & copy, open the selected AI, then paste the prompt manually. Provider selection only changes the browser destination.
+- Prompt Compiler: choose Resume, Save context, Overview, Handover, Update skills or New project as before. For Compile task, choose a registered project, enter intent, select Analysis/Planning/Implementation, optional feature ID and skills, and preview or copy. Provider selection also supplies lightweight instructions for Compile task. Changing projects clears the task input. No API, automatic execution or context write; stale feature maps are rejected. Open the selected AI and paste manually.
 - Context & history: read brief, full handoff, file manifest and saved snapshots. Historical snapshots are never edited by this app.
 - Skills: create/edit private `skills/<id>/SKILL.md` files; select skills explicitly to add paths to the prompt. Skills are guidance, not permissions. Close other writers before saving.
 - Connections: open AI clients, launch the optional DevSpace GUI, and check whether the DevSpace executable is on PATH. See the [English guide](DEVSPACE.md) or [Vietnamese guide](DEVSPACE.vi.md). This does not authenticate or verify an active MCP connection.
