@@ -5,6 +5,7 @@ import hashlib
 from pathlib import Path
 import re
 import sys
+from workspace_paths import WorkspacePaths
 
 STARTER = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 STARTER_FILES = {
@@ -15,7 +16,11 @@ STARTER_FILES = {
     "protocol/FEATURE_MAP_TEMPLATE.md": "protocol/FEATURE_MAP_TEMPLATE.md",
     "prompts/START.txt": "prompts/START.txt",
     "templates/INDEX.md": "contexts/INDEX.md",
+    # Gemini CLI reads GEMINI.md by default; this makes it load AGENTS.md like other clients.
+    # Antigravity CLI (agy) reads AGENTS.md natively and needs no extra file.
+    "templates/gemini-settings.json": ".gemini/settings.json",
 }
+PROVIDERS = ("ChatGPT", "Claude", "Codex", "Gemini CLI", "Antigravity CLI (agy)", "Other / local")
 PROJECT_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SESSION_ID = re.compile(r"\d{4}-\d{2}-\d{2}-\d{2,}")
 PRIVATE_IGNORE = "# Private AgentSpace data: do not publish.\n*\n!.gitignore\n"
@@ -30,7 +35,8 @@ def outside_starter(root):
 
 def initialize(root):
     root = outside_starter(root)
-    sources = {target: (STARTER / source).read_bytes()
+    paths = WorkspacePaths(root)
+    sources = {paths.relative(target): (STARTER / source).read_bytes()
                for source, target in STARTER_FILES.items()}
     sources[".gitignore"] = PRIVATE_IGNORE.encode()
     created = skipped = 0
@@ -69,8 +75,16 @@ def field(text, name):
                            "SHA-256 của CURRENT.md"),
     }
     labels = aliases.get(name, (name,))
-    pattern = r"^[ \t]*[-*][ \t]+(?:" + "|".join(map(re.escape, labels)) + r"):[ \t]*(.*)$"
+    pattern = r"^[ \t]*(?:[-*][ \t]+)?(?:" + "|".join(map(re.escape, labels)) + r"):[ \t]*(.*)$"
     matches = re.findall(pattern, "\n".join(header), re.MULTILINE)
+    if name == "Source SHA-256":
+        matches += re.findall(r"^Nguồn: [^\n]*?\. SHA-256 CURRENT:[ \t]*([^\n]*)$", "\n".join(header), re.MULTILINE)
+    if not matches and name == "Session ID" and header:
+        # Legacy CURRENT titles encode the session; require a matching Snapshot filename.
+        title = re.fullmatch(r"# .+ — CURRENT — (\d{4}-\d{2}-\d{2}-\d{2,})", header[0])
+        snapshots = re.findall(r"^[ \t]*(?:[-*][ \t]+)?Snapshot:[ \t]*(.+)$", "\n".join(header), re.MULTILINE)
+        if title and len(snapshots) == 1 and snapshots[0].strip().strip("`").endswith("sessions/" + title[1] + ".md"):
+            return title[1]
     if not matches:
         return None
     if len(matches) != 1:
@@ -88,7 +102,7 @@ def verify(root, project_id):
     root = outside_starter(root)
     if not PROJECT_ID.fullmatch(project_id):
         raise ValueError("invalid project ID")
-    contexts = root / "contexts"
+    contexts = WorkspacePaths(root).path("contexts")
     project = contexts / project_id
     if contexts.is_symlink() or project.is_symlink():
         raise ValueError("symlink in context directory")
@@ -168,6 +182,9 @@ def main(argv=None):
     start = sub.add_parser("start", help="generate a startup prompt for one project")
     start.add_argument("root")
     start.add_argument("project_id")
+    locate = sub.add_parser("path", help="resolve a logical workspace-relative path")
+    locate.add_argument("root")
+    locate.add_argument("relative")
     status = sub.add_parser("status", help="list projects from the private registry")
     status.add_argument("root")
     fmap = sub.add_parser("map", help="list or search feature routes without opening sources")
@@ -182,7 +199,7 @@ def main(argv=None):
     compile_cmd.add_argument("root")
     compile_cmd.add_argument("project_id")
     compile_cmd.add_argument("--task", required=True)
-    compile_cmd.add_argument("--ai", choices=("ChatGPT", "Claude", "Codex", "Other / local"), default="Other / local")
+    compile_cmd.add_argument("--ai", choices=PROVIDERS, default="Other / local")
     compile_cmd.add_argument("--mode", choices=("Analysis", "Planning", "Implementation"), default="Analysis")
     compile_cmd.add_argument("--feature", default="")
     compile_cmd.add_argument("--skill", action="append", default=[])
@@ -192,7 +209,10 @@ def main(argv=None):
         if args.command == "init":
             created, skipped = initialize(args.root)
             print(f"PASS: created {created} files; preserved {skipped} existing files")
-            print("Connect your AI file tools and use prompts/START.txt in the private root.")
+            print("Connect your AI file tools and use " + WorkspacePaths(outside_starter(args.root)).prompt_path("prompts/START.txt") + " in the private root.")
+            return 0
+        if args.command == "path":
+            print(WorkspacePaths(outside_starter(args.root)).path(args.relative))
             return 0
         if args.command == "compile":
             from desktop_core import compile_task

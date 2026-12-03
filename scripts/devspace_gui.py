@@ -30,6 +30,15 @@ CLIENTS = {
         "https://claude.ai/customize/connectors",
         "Trong Customize → Connectors, chọn Add → Custom → Web, dán URL và tiếp tục xác thực.",
     ),
+    # CLI chạy trên máy nên không có trang web để mở; URL MCP chỉ cần khi muốn dùng DevSpace từ xa.
+    "Gemini CLI": (
+        None,
+        "CLI cục bộ: chạy trong thư mục workspace là đủ. Dùng DevSpace thì dán URL vào mcpServers (httpUrl) trong .gemini/settings.json.",
+    ),
+    "Antigravity CLI (agy)": (
+        None,
+        "CLI cục bộ: chạy trong thư mục workspace là đủ. Dùng DevSpace thì dán URL (serverUrl) vào mcp_config.json của agy.",
+    ),
 }
 SERVICE = ["systemctl", "--user"]
 MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -229,7 +238,7 @@ class App:
         ttk.Label(client_row, text="Ứng dụng AI").pack(side="left", padx=(0, 10))
         self.client = tk.StringVar(value="ChatGPT")
         ttk.Combobox(client_row, textvariable=self.client, values=tuple(CLIENTS),
-                     state="readonly", width=12, font=self.fonts["body"]).pack(side="left")
+                     state="readonly", width=22, font=self.fonts["body"]).pack(side="left")
         self.action_row(body, [
             ("Kiểm tra kết nối", self.check),
             ("Sao chép URL MCP", self.copy),
@@ -394,8 +403,13 @@ class App:
             pass
 
     def connect(self):
-        if self.copy():
-            webbrowser.open(CLIENTS[self.client.get()][0])
+        if not self.copy():
+            return
+        url = CLIENTS[self.client.get()][0]
+        if url:
+            webbrowser.open(url)
+        else:
+            self.result.set("Đã sao chép URL MCP. Dán vào cấu hình của CLI theo gợi ý ở trên.")
 
     def save(self):
         try:
@@ -481,6 +495,13 @@ def smoke_ui():
             app.client.set("Claude")
             root.update()
             assert "Connectors" in app.client_hint.cget("text")
+            app.client.set("Gemini CLI")
+            root.update()
+            assert "httpUrl" in app.client_hint.cget("text")
+            app.connect()  # CLI has no web page: copies the URL and must not open a browser
+            assert root.clipboard_get() == "https://service.example.com/mcp"
+            app.client.set("Claude")
+            root.update()
             app.path = path.with_name("missing.json")
             app.load()
             assert app.original is None and app.base.get() == ""

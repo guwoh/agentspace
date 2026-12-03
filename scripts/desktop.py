@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """AgentSpace Desktop: a local, file-based AI workspace."""
 import argparse
+import calendar
+from datetime import date, datetime
 import os
 from pathlib import Path
 import shutil
@@ -14,7 +16,7 @@ import webbrowser
 from agentspace import initialize, verify
 from desktop_core import (AI_LINKS, MODES, TASK_MODES, compile_task, backup, create_demo, filter_projects, make_prompt, project_files,
                           load_feature_map, check_feature_map, find_features, feature_routes, make_feature_prompt,
-                          read_text, registry, restore, root_path, save_skill, skills)
+                          read_text, registry, restore, root_path, save_skill, skills, calendar_events, save_calendar_event)
 
 VERSION = "0.3.0-dev"
 
@@ -168,7 +170,7 @@ class Desktop:
         for label, builder in (("Projects", self.build_projects), ("Prompt Compiler", self.build_prompt),
                                ("History", self.build_history), ("Skills", self.build_skills),
                                ("Connect", self.build_connections), ("Settings", self.build_backup),
-                               ("Feature map", self.build_features)):
+                               ("Feature map", self.build_features), ("Calendar", self.build_calendar)):
             shell = ttk.Frame(tabs)
             tabs.add(shell, text=label)
             canvas = tk.Canvas(shell, bg="#eef2f6", highlightthickness=0, borderwidth=0)
@@ -220,6 +222,127 @@ class Desktop:
         self.status_label.configure(wraplength=max(250, width - 70))
         for canvas, page, handle in self.page_views:
             self.fit_page(canvas, page, handle)
+
+    def build_calendar(self, page):
+        ttk.Label(page,text="Calendar · Lịch hẹn",style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(page,text="Private workspace · local dates and times · blank time = not agreed · no automatic alarm",
+                  style="Muted.TLabel",wraplength=740).pack(anchor="w",pady=(4,10))
+        self.calendar_month=date.today().replace(day=1)
+        self.calendar_day=None
+        self.calendar_rows=[]
+        self.calendar_title=tk.StringVar()
+        self.calendar_summary=tk.StringVar(value="Choose a workspace")
+        bar=ttk.Frame(page);bar.pack(fill="x")
+        self.button(bar,"‹",lambda:self.move_calendar(-1),side="left")
+        ttk.Label(bar,textvariable=self.calendar_title,style="Heading.TLabel").pack(side="left",padx=10)
+        self.button(bar,"›",lambda:self.move_calendar(1),side="left")
+        self.button(bar,"Today",self.calendar_today,side="left",padx=5)
+        self.button(bar,"Add event",lambda:self.edit_calendar(),accent=True,side="right")
+        self.button(bar,"Refresh",self.refresh_calendar,side="right",padx=5)
+        self.calendar_grid=ttk.Frame(page);self.calendar_grid.pack(fill="x",pady=8)
+        for col in range(7):self.calendar_grid.columnconfigure(col,weight=1)
+        ttk.Label(page,textvariable=self.calendar_summary,style="Muted.TLabel").pack(anchor="w",pady=4)
+        self.calendar_tree=ttk.Treeview(page,columns=("date","time","title","project","status"),
+                                      show="headings",selectmode="browse",height=7)
+        for col,label,width in (("date","Date",105),("time","Time",95),("title","Appointment",260),
+                                ("project","Project",140),("status","Status",90)):
+            self.calendar_tree.heading(col,text=label)
+            self.calendar_tree.column(col,width=width,minwidth=60,stretch=col=="title")
+        self.calendar_tree.pack(fill="x",expand=False)
+        self.calendar_tree.bind("<Double-1>",lambda _:self.guard(lambda:self.edit_calendar(self.selected_calendar())))
+        buttons=ttk.Frame(page);buttons.pack(fill="x",pady=5)
+        self.button(buttons,"Edit",lambda:self.edit_calendar(self.selected_calendar()),side="left")
+        self.button(buttons,"Mark done",lambda:self.calendar_status("done"),side="left",padx=4)
+        self.button(buttons,"Cancel event",lambda:self.calendar_status("cancelled"),side="left")
+        self.button(buttons,"Show month",lambda:self.select_calendar_day(None),side="right")
+        ttk.Label(page,text="Events remain in your private calendar.json, including completed and cancelled entries.",
+                  style="Muted.TLabel",wraplength=740).pack(anchor="w",pady=4)
+        self.render_calendar()
+
+    def move_calendar(self,delta):
+        m=self.calendar_month.year*12+self.calendar_month.month-1+delta
+        y,month=divmod(m,12)
+        self.calendar_month=date(y,month+1,1);self.calendar_day=None;self.refresh_calendar()
+
+    def calendar_today(self):
+        self.calendar_month=date.today().replace(day=1);self.calendar_day=None;self.refresh_calendar()
+
+    def select_calendar_day(self,day):
+        self.calendar_day=day;self.render_calendar()
+
+    def refresh_calendar(self):
+        self.calendar_rows=calendar_events(self.active_root()) if self.loaded_root is not None else []
+        self.render_calendar()
+
+    def render_calendar(self):
+        month=self.calendar_month
+        self.calendar_title.set(month.strftime("%B %Y"))
+        for widget in self.calendar_grid.winfo_children():widget.destroy()
+        for col,name in enumerate(("Mon","Tue","Wed","Thu","Fri","Sat","Sun")):
+            ttk.Label(self.calendar_grid,text=name,anchor="center").grid(row=0,column=col,sticky="ew",padx=2,pady=2)
+        for row,week in enumerate(calendar.monthcalendar(month.year,month.month),1):
+            for col,number in enumerate(week):
+                if not number:continue
+                day=month.replace(day=number).isoformat()
+                count=sum(e["date"]==day and e["status"]=="planned" for e in self.calendar_rows)
+                label=str(number)+(" • "+str(count) if count else "")
+                style="Accent.TButton" if day==self.calendar_day or day==date.today().isoformat() else "TButton"
+                ttk.Button(self.calendar_grid,text=label,style=style,
+                           command=lambda d=day:self.guard(lambda:self.select_calendar_day(d))).grid(
+                               row=row,column=col,sticky="ew",padx=2,pady=2)
+        self.calendar_tree.delete(*self.calendar_tree.get_children())
+        visible=[e for e in self.calendar_rows if e["date"].startswith(month.isoformat()[:7])
+                 and (self.calendar_day is None or e["date"]==self.calendar_day)]
+        for e in visible:
+            self.calendar_tree.insert("","end",iid=e["id"],values=(e["date"],e["time"] or "Not set",
+                e["title"],e["project"] or "—",e["status"]))
+        self.calendar_summary.set(f"{self.calendar_day or month.strftime('%B %Y')} · {len(visible)} event(s)" +
+            (" · no workspace loaded" if self.loaded_root is None else ""))
+
+    def selected_calendar(self):
+        selected=self.calendar_tree.selection()
+        if not selected:raise ValueError("Select a calendar event first.")
+        return next(e for e in self.calendar_rows if e["id"]==selected[0])
+
+    def edit_calendar(self,event=None):
+        root=self.active_root()
+        if event is None:
+            event=dict(id=None,date=self.calendar_day or date.today().isoformat(),time="",title="",
+                       project=self.project_id.get(),notes="",status="planned")
+        dialog=tk.Toplevel(self.window);dialog.title("Calendar event")
+        dialog.transient(self.window);dialog.grab_set()
+        form=ttk.Frame(dialog,padding=16);form.pack(fill="both",expand=True)
+        form.columnconfigure(1,weight=1)
+        fields={}
+        for row,(key,label) in enumerate((("title","Title"),("date","Date (YYYY-MM-DD)"),
+                ("time","Time (HH:MM or blank)"),("project","Project (optional)"),
+                ("status","Status"),("notes","Notes"))):
+            ttk.Label(form,text=label).grid(row=row,column=0,sticky="w",pady=4,padx=(0,10))
+            var=fields[key]=tk.StringVar(master=dialog,value=event[key])
+            if key=="project":
+                widget=ttk.Combobox(form,textvariable=var,values=[""]+[p["id"] for p in self.projects],state="readonly")
+            elif key=="status":
+                widget=ttk.Combobox(form,textvariable=var,values=["planned","done","cancelled"],state="readonly")
+            else:widget=ttk.Entry(form,textvariable=var,width=45)
+            widget.grid(row=row,column=1,sticky="ew",pady=4)
+        def submit():
+            if self.active_root()!=root:raise ValueError("Workspace changed.")
+            result=save_calendar_event(root,event_id=event["id"],**{k:v.get() for k,v in fields.items() if k!="date"},
+                                      day=fields["date"].get())
+            self.calendar_month=date.fromisoformat(result["date"]).replace(day=1)
+            self.calendar_day=result["date"]
+            self.refresh_calendar();dialog.destroy()
+            self.status.set("Calendar event saved locally. No reminder scheduled.")
+        ttk.Button(form,text="Save",style="Accent.TButton",command=lambda:self.guard(submit)).grid(row=6,column=1,sticky="e",pady=8)
+        ttk.Button(form,text="Close",command=dialog.destroy).grid(row=6,column=0,sticky="w",pady=8)
+
+    def calendar_status(self,status):
+        event=self.selected_calendar()
+        if status=="cancelled" and not messagebox.askyesno("Calendar","Cancel this appointment? It will remain in history.",parent=self.window):
+            return
+        save_calendar_event(self.active_root(),event["title"],event["date"],event["time"],
+                            event["project"],event["notes"],status,event["id"])
+        self.refresh_calendar()
 
     def build_projects(self, page):
         ttk.Label(page, text="Your projects", style="Heading.TLabel").pack(anchor="w")
@@ -426,14 +549,22 @@ class Desktop:
         ttk.Label(page, text="AI connections", style="Heading.TLabel").pack(anchor="w")
         ttk.Label(page, text="AgentSpace generates prompts locally. DevSpace or another authorized file tool provides access.",
                   style="Muted.TLabel", wraplength=690).pack(anchor="w", pady=(8, 18))
-        for name in ("ChatGPT", "Claude", "Codex"):
+        for name, url in AI_LINKS.items():
+            if name == "Other / local":
+                continue
             row = ttk.Frame(page, padding=(0, 6))
             row.pack(fill="x")
-            ttk.Label(row, text=name, width=18).pack(side="left")
-            self.button(row, "Open AI", lambda n=name: webbrowser.open(AI_LINKS[n]), side="left")
+            ttk.Label(row, text=name, width=22).pack(side="left")
+            if url:
+                self.button(row, "Open AI", lambda link=url: webbrowser.open(link), side="left")
+            else:
+                ttk.Label(row, text="Local CLI: run it inside your workspace folder",
+                          style="Muted.TLabel").pack(side="left")
         self.button(page, "Open DevSpace GUI", self.open_devspace_gui, True, anchor="w", pady=6)
         self.button(page, "DevSpace setup guide",
                     lambda: webbrowser.open("https://github.com/guwoh/agentspace/blob/main/docs/DEVSPACE.md"), anchor="w", pady=10)
+        self.button(page, "Gemini CLI / agy guide",
+                    lambda: webbrowser.open("https://github.com/guwoh/agentspace/blob/main/docs/LOCAL_CLI.md"), anchor="w")
         self.button(page, "Check local DevSpace command", self.devspace_check, anchor="w")
         ttk.Label(page, text="A detected executable is not proof of an active MCP connection.\n"
                   "Connect and authenticate in your AI client; never paste credentials into prompts.",
@@ -500,6 +631,9 @@ class Desktop:
                 self.skill_title.configure(text="No skill open.")
                 self.refresh_history()
                 self.show_text(self.prompt_text, "")
+                self.calendar_rows=[]
+                self.calendar_day=None
+                self.render_calendar()
                 self.summary.configure(text="No workspace loaded.")
                 self.guide.configure(text="Choose a private workspace, or try the fictional demo.")
             self.status.set("Exited demo. Your private workspace was not changed.")
@@ -594,6 +728,8 @@ class Desktop:
             self.project_id.set("")
         self.refresh_history()
         self.show_text(self.prompt_text, "")
+        self.calendar_day=None
+        self.refresh_calendar()
         self.status.set("Workspace refreshed. No context was changed.")
 
     def focus_search(self):
@@ -737,7 +873,7 @@ class Desktop:
     def open_ai(self):
         url = AI_LINKS[self.provider.get()]
         if not url:
-            self.status.set("Open your local AI client manually.")
+            self.status.set("Local client: start it inside your workspace folder and paste the prompt.")
         else:
             webbrowser.open(url)
 
@@ -917,8 +1053,22 @@ def main():
             app.show_feature()
             app.copy_feature()
             assert "Focus only on feature driver" in window.clipboard_get()
+            app.tabs.select(7)
+            event = save_calendar_event(app.active_root(),"Fictional appointment","2030-01-03",project="demo-robot")
+            app.calendar_month=date(2030,1,1)
+            app.refresh_calendar()
+            window.update()
+            assert app.calendar_tree.get_children() == (event["id"],)
+            app.select_calendar_day("2030-01-04")
+            assert not app.calendar_tree.get_children()
+            app.select_calendar_day("2030-01-03")
+            app.calendar_tree.selection_set(event["id"])
+            app.calendar_status("done")
+            assert calendar_events(app.active_root())[0]["status"]=="done"
             app.toggle_demo()
             assert app.active_root() == root
+            assert not app.calendar_tree.get_children()
+            assert not (root/"calendar.json").exists()
             assert not app.selected_skills()
             app.demo_dir.cleanup()
             window.update_idletasks()

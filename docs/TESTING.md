@@ -14,7 +14,11 @@ Run `python3 -B scripts/test_devspace_gui.py -v`. Tests use fictional temporary 
 
 ## Desktop checks
 
-Run `python3 -B scripts/test_desktop.py -v` for registry, prompts, skills, demo isolation, duplicate project rejection, project search, blank workspace rejection and backup/restore tests. Compiler tests cover provider and mode selection, feature dependencies, stale maps, input validation, absence of unrelated context in the output and unchanged workspace files. Run `python3 -B scripts/desktop.py --smoke-test` with a display; it checks demo, search, quick copy, compiler preview and clipboard, input-change invalidation, project-switch reset, blank-task rejection and scrollable page dimensions at 800x540 using 10, 12 and 16 pt settings. Manually verify AI links, skill editing, backup restoration and actual cross-monitor scaling on each platform. See [desktop guide](DESKTOP.md).
+Run `python3 -B scripts/test_desktop.py -v` for registry, prompts, skills, demo isolation, duplicate project rejection, project search, blank workspace rejection and backup/restore tests. Compiler tests cover provider and mode selection, feature dependencies, stale maps, input validation, absence of unrelated context in the output and unchanged workspace files. Run `python3 -B scripts/desktop.py --smoke-test` with a display; it checks demo, search, quick copy, compiler preview and clipboard, input-change invalidation, project-switch reset, blank-task rejection and scrollable page dimensions at 800x540 using 10, 12 and 16 pt settings. Manually verify AI links, a real Gemini CLI and agy session loading `AGENTS.md` from a throwaway workspace (see [LOCAL_CLI.md](LOCAL_CLI.md)), skill editing, backup restoration and actual cross-monitor scaling on each platform. See [desktop guide](DESKTOP.md).
+
+## Layout resolver checks
+
+The optional private workspace.json supports schema 1 and fixed legacy/layered presets. Legacy is the default. Tests exercise layered registry, history, CLI verification, initialization, prompts, scoped feature routes, skills, calendar and backup/restore in disposable fictional workspaces. Invalid manifests, collisions, symlinks and invalid restore manifests fail closed. Text backups preserve the manifest but are not full workspace backups. Do not switch an existing workspace to layered without migrating dependent documents, scripts and external clients and validating a rollback plan. No automatic physical migration is implemented by the starter.
 
 ## Manual handoff acceptance
 Use a private throwaway project, not real work:

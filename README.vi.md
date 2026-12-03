@@ -28,6 +28,8 @@ AgentSpace hướng đến cá nhân quản lý nhiều dự án kỹ thuật d�
 | Tạo prompt tiếp quản và bàn giao | Quản lý thư mục cấp quyền và endpoint HTTPS |
 | Tiếp tục công việc từ context đã lưu | Hỗ trợ kết nối ChatGPT / Claude với laptop |
 
+Agent chạy trong terminal không cần connector: [Gemini CLI và Antigravity CLI (`agy`)](docs/LOCAL_CLI.md) được Prompt Compiler hỗ trợ, và `init` cấu hình để Gemini CLI đọc `AGENTS.md`.
+
 ## DevSpace GUI — làm việc từ điện thoại
 
 Bạn có thể yêu cầu AI kiểm tra code, đọc tài liệu hoặc chạy kiểm thử trên laptop khi không ngồi trước máy, nếu kết nối và quyền được thiết lập phù hợp.

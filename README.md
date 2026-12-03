@@ -40,6 +40,8 @@ We welcome feedback on multi-project workflows, handoff quality and reducing set
 | Generate resume and handoff prompts. | Manage permitted directories and HTTPS endpoint settings. |
 | Keep project memory portable across AI sessions. | Help connect ChatGPT or Claude to your computer. |
 
+Local terminal agents need no connector: [Gemini CLI and Antigravity CLI (`agy`)](docs/LOCAL_CLI.md) are supported by the prompt compiler, and `init` configures Gemini CLI to read `AGENTS.md`.
+
 ## DevSpace GUI — work from your phone
 
 Imagine asking ChatGPT on your phone to inspect a project, edit code or run a test on your laptop, then resuming the work later without starting over.
@@ -122,7 +124,7 @@ Select a registered project, choose **Compile task**, enter the task, choose Ana
 python3 -B scripts/agentspace.py compile ~/work/agentspace-private demo-site --task "Review the design" --ai Codex --mode Analysis
 ```
 
-Use a real registered project ID. Provider-specific instructions are lightweight hints, not automated AI adapters. Never place secrets in task text or prompts.
+`--ai` accepts ChatGPT, Claude, Codex, Gemini CLI, `Antigravity CLI (agy)` or Other / local. Use a real registered project ID. Provider-specific instructions are lightweight hints, not automated AI adapters. Never place secrets in task text or prompts.
 
 ## How it works
 
@@ -204,6 +206,12 @@ python3 -B scripts/check_public.py --history
 The desktop build uses Tkinter. The initial preview passed 22 automated core tests and basic GUI and clipboard checks on Ubuntu. A GUI smoke test requires a graphical display or Xvfb. These tests do not certify live AI connections, multi-monitor DPI or cross-account handoffs. See [testing](docs/TESTING.md) and [desktop limitations](docs/DESKTOP.md).
 
 The [package workflow](.github/workflows/package.yml) defines source and desktop build jobs. No stable installer or release is claimed.
+
+## Next milestone — reproducible cross-client handoff
+
+Use a fictional project to verify that a saved decision, evidence reference and next action can be recovered by a second authorized AI session through the brief and feature map. Record the client versions, expected and actual context routes, missing or stale references, and manual steps. Repeat using the same input and a full-context baseline before claiming reduced context or improved handoff quality.
+
+The local fictional demo and automated tests are the current starting point. Live cross-client and mobile acceptance remain unverified. Publish only sanitized fixtures and results, never actual private project records.
 
 ## Contributing and license
 

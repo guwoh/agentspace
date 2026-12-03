@@ -1,6 +1,6 @@
 I use AI file tools to work across multiple projects.
 Open <AGENTSPACE_ROOT>, the PRIVATE AgentSpace working folder.
-Read AGENTS.md, protocol/WORKFLOW.md, and contexts/INDEX.md.
+Read AGENTS.md and workspace.json if present. Follow the layout instructions in AGENTS.md to open protocol/WORKFLOW.md and contexts/INDEX.md at their actual locations.
 
 Select the project I name in my message (name, ID, or path).
 If I do not name a project, list registered projects and ask me to choose.

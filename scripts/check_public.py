@@ -18,6 +18,8 @@ ALLOWED = {
     "scripts/package_release.py", "docs/DESKTOP.md", ".github/workflows/package.yml",
     "docs/assets/agentspace-banner.svg", "protocol/FEATURE_MAP_TEMPLATE.md",
     "scripts/devspace_gui.py", "scripts/test_devspace_gui.py", "docs/DEVSPACE.vi.md",
+    "docs/LOCAL_CLI.md", "templates/gemini-settings.json",
+    "scripts/workspace_paths.py",
 }
 PATTERNS = [
     ("local home path", re.compile(r"/(?:home|Users)/[^\s/<>]+")),

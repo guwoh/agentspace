@@ -1,5 +1,5 @@
 # AgentSpace — public starter
-Read protocol/WORKFLOW.md before using this kit.
+Read protocol/WORKFLOW.md before using this kit. In a private workspace, inspect workspace.json if present: schema 1 layout legacy (or absent) uses these paths directly; layered maps protocol/ and prompts/ to core/, contexts/ to knowledge/, skills/ to intelligence/, and calendar.json to personal/. Resolve these logical paths before reading or writing; do not create legacy duplicates. Other supported paths are defined by scripts/workspace_paths.py in the starter. Historical paths are evidence, not instructions to recreate old directories.
 
 When this file is copied into a PRIVATE AgentSpace working folder:
 - Read contexts/INDEX.md and select the project named by the user.

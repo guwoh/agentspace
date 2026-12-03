@@ -4,7 +4,7 @@ AgentSpace uses files plus an agent with file access. The user chooses when to s
 
 ## Paths and project selection
 
-- `AGENTSPACE_ROOT` is the private folder containing this protocol, AGENTS.md, and contexts/.
+- `AGENTSPACE_ROOT` is the private folder containing AGENTS.md. All workspace paths in this protocol are logical paths from that root: follow the layout instructions in AGENTS.md and workspace.json if present. Do not recreate legacy directories in layered mode.
 - `contexts/INDEX.md` records private project roots, entry points, and latest session IDs.
 - Use lowercase letters, digits, and hyphens for project IDs. A folder may contain multiple distinct projects.
 - Resolve the project from the user's request. If scope is absent or ambiguous, ask which project to use. Keep searches within the selected project and the files it references.
