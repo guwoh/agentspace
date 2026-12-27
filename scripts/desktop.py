@@ -1105,7 +1105,7 @@ class Desktop:
                 return
         except tk.TclError:
             return
-        self.spatial_poll_job = self.window.after(2500, self._poll_spatial_tick)
+        self.spatial_poll_job = self.window.after(6000, self._poll_spatial_tick)
 
     def stop_spatial_polling(self):
         if self.spatial_poll_job is not None:
@@ -1121,6 +1121,9 @@ class Desktop:
             return
         try:
             if self.tabs.index(self.tabs.select()) != self.spatial_tab_index:
+                return
+            if not self.window.winfo_viewable():
+                self.spatial_poll_job = self.window.after(6000, self._poll_spatial_tick)
                 return
         except tk.TclError:
             return

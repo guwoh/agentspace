@@ -603,7 +603,7 @@ class DevSpacePanel(ttk.Frame):
         self.status_label.pack(anchor="w", pady=(2, 0))
 
         self.load(notify_host=False)
-        self.poll_timer = self.after(120, self.poll)
+        self.poll_timer = None
 
     def _set_result(self, text, notify_host=True):
         self.result.set(text)
@@ -751,6 +751,8 @@ class DevSpacePanel(ttk.Frame):
                 self.events.put(("err", str(exc)))
 
         threading.Thread(target=run, daemon=True).start()
+        if self.poll_timer is None and self.winfo_exists():
+            self.poll_timer = self.after(120, self.poll)
 
     def check(self):
         try:
@@ -782,6 +784,7 @@ class DevSpacePanel(ttk.Frame):
         self._background("Restarting devspace.service...", task)
 
     def poll(self):
+        self.poll_timer = None
         try:
             while True:
                 kind, text = self.events.get_nowait()
@@ -793,7 +796,7 @@ class DevSpacePanel(ttk.Frame):
                     messagebox.showerror("DevSpace", text, parent=self.winfo_toplevel())
         except queue.Empty:
             pass
-        if self.winfo_exists():
+        if self.busy and self.winfo_exists():
             self.poll_timer = self.after(120, self.poll)
 
     def on_destroy(self, event):
