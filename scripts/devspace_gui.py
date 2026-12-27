@@ -30,6 +30,10 @@ CLIENTS = {
         "https://claude.ai/customize/connectors",
         "Trong Customize → Connectors, chọn Add → Custom → Web, dán URL và tiếp tục xác thực.",
     ),
+    "Gemini Web": (
+        "https://gemini.google.com/customize/connectors?mcp_url=",
+        "Mở Gemini Web Connectors, dán URL MCP và xác thực Google OAuth.",
+    ),
     # CLI chạy trên máy nên không có trang web để mở; URL MCP chỉ cần khi muốn dùng DevSpace từ xa.
     "Gemini CLI": (
         None,
@@ -507,6 +511,272 @@ def smoke_ui():
             assert app.original is None and app.base.get() == ""
         finally:
             root.destroy()
+
+
+class DevSpacePanel(ttk.Frame):
+    """Embeddable DevSpace & MCP control panel for AgentSpace Desktop."""
+
+    def __init__(self, parent, path=CONFIG, body_font=None, status_callback=None):
+        super().__init__(parent)
+        self.path = Path(path)
+        self.status_callback = status_callback
+        self.busy = False
+        self.events = queue.Queue()
+        self.config, self.original = {}, None
+        self.roots_changed = False
+        self.password_timer = None
+        self.password_fingerprint = None
+        self.poll_timer = None
+        self.bind("<Destroy>", self.on_destroy, add="+")
+
+        ttk.Label(self, text="DevSpace & MCP · Connect AI Clients", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(
+            self,
+            text="Manage DevSpace HTTPS endpoint, allowed workspace roots, service health, and AI client connectors.",
+            style="Muted.TLabel",
+            wraplength=760,
+        ).pack(anchor="w", pady=(4, 10))
+
+        url_row = ttk.Frame(self)
+        url_row.pack(fill="x", pady=(0, 8))
+        ttk.Label(url_row, text="Public HTTPS URL").pack(side="left", padx=(0, 8))
+        self.base = tk.StringVar()
+        ttk.Entry(url_row, textvariable=self.base).pack(side="left", fill="x", expand=True)
+
+        client_row = ttk.Frame(self)
+        client_row.pack(fill="x", pady=(0, 6))
+        ttk.Label(client_row, text="AI Client").pack(side="left", padx=(0, 8))
+        self.client = tk.StringVar(value="ChatGPT")
+        ttk.Combobox(
+            client_row,
+            textvariable=self.client,
+            values=tuple(CLIENTS),
+            state="readonly",
+            width=22,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(client_row, text="Check & Probe", command=self.check).pack(side="left", padx=3)
+        ttk.Button(client_row, text="Copy MCP URL", command=self.copy).pack(side="left", padx=3)
+        ttk.Button(client_row, text="Open Client Setup", style="Accent.TButton", command=self.connect).pack(side="left", padx=3)
+        ttk.Button(client_row, text="Copy Owner Password", command=self.copy_owner_password).pack(side="left", padx=3)
+
+        self.client_hint = ttk.Label(self, text=CLIENTS["ChatGPT"][1], style="Muted.TLabel", wraplength=760)
+        self.client_hint.pack(anchor="w", pady=(0, 10))
+        self.client.trace_add("write", lambda *_: self.client_hint.configure(text=CLIENTS[self.client.get()][1]))
+
+        roots_box = ttk.LabelFrame(self, text="Allowed Workspace Roots", padding=8)
+        roots_box.pack(fill="both", expand=True, pady=(0, 10))
+        list_wrap = ttk.Frame(roots_box)
+        list_wrap.pack(fill="both", expand=True)
+        self.list = tk.Listbox(
+            list_wrap,
+            height=5,
+            selectmode="extended",
+            relief="flat",
+            bg="white",
+            fg="#18273b",
+            font=body_font,
+        )
+        y_scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=self.list.yview)
+        self.list.configure(yscrollcommand=y_scroll.set)
+        y_scroll.pack(side="right", fill="y")
+        self.list.pack(side="left", fill="both", expand=True)
+
+        self.root_hint = ttk.Label(roots_box, text="", style="Muted.TLabel", wraplength=740)
+        self.root_hint.pack(anchor="w", pady=(6, 6))
+
+        root_btns = ttk.Frame(roots_box)
+        root_btns.pack(fill="x")
+        ttk.Button(root_btns, text="Add Folder...", command=self.add).pack(side="left", padx=(0, 4))
+        ttk.Button(root_btns, text="Remove Selected", command=self.remove).pack(side="left", padx=4)
+        ttk.Button(root_btns, text="Reload", command=self.load).pack(side="left", padx=4)
+        ttk.Button(root_btns, text="Save Config", style="Accent.TButton", command=self.save).pack(side="right", padx=(4, 0))
+        ttk.Button(root_btns, text="Restart devspace.service", command=self.restart).pack(side="right", padx=4)
+
+        self.result = tk.StringVar(value="Ready.")
+        self.status_label = ttk.Label(self, textvariable=self.result, justify="left", wraplength=760)
+        self.status_label.pack(anchor="w", pady=(2, 0))
+
+        self.load()
+        self.poll_timer = self.after(120, self.poll)
+
+    def _set_result(self, text):
+        self.result.set(text)
+        if self.status_callback:
+            first_line = str(text).splitlines()[0] if text else ""
+            if first_line:
+                self.status_callback(f"DevSpace: {first_line}")
+
+    def load(self):
+        try:
+            self.config = read_config(self.path)
+            self.original = self.path.read_bytes()
+        except (OSError, ValueError):
+            self.original = None
+            self.config = {}
+            self.base.set("")
+            self.list.delete(0, "end")
+            self.roots_changed = False
+            self._set_result("No valid DevSpace config found (~/.devspace/config.json). Run 'devspace init' then Reload.")
+            return
+        self.base.set(self.config.get("publicBaseUrl") or "")
+        roots = self.config.get("workspaces", {}).get("allowedRoots")
+        self.list.delete(0, "end")
+        for item in roots or []:
+            self.list.insert("end", item)
+        self.roots_changed = False
+        self.root_hint.configure(
+            text="Using service default root. Add folders to restrict allowed roots."
+            if roots is None
+            else "Only grant access to folders needed by AI clients."
+        )
+        self._set_result("Loaded DevSpace configuration.")
+
+    def add(self):
+        folder = filedialog.askdirectory(parent=self.winfo_toplevel(), mustexist=True)
+        if folder and folder not in self.list.get(0, "end"):
+            self.list.insert("end", folder)
+            self.roots_changed = True
+            self.root_hint.configure(text="Custom allowed roots pending save.")
+
+    def remove(self):
+        for index in reversed(self.list.curselection()):
+            self.list.delete(index)
+            self.roots_changed = True
+
+    def copy(self):
+        try:
+            base = normalize_url(self.base.get())
+            if not base:
+                raise ValueError("Enter an HTTPS public URL first.")
+            top = self.winfo_toplevel()
+            top.clipboard_clear()
+            top.clipboard_append(base + "/mcp")
+            top.update()
+            self._set_result(f"Copied MCP URL: {base}/mcp")
+            return True
+        except ValueError as exc:
+            messagebox.showerror("DevSpace", str(exc), parent=self.winfo_toplevel())
+            return False
+
+    def copy_owner_password(self):
+        try:
+            password = read_owner_password(self.path.with_name("auth.json"))
+            top = self.winfo_toplevel()
+            top.clipboard_clear()
+            top.clipboard_append(password)
+            top.update()
+            self.password_fingerprint = sha256(password.encode("utf-8")).hexdigest()
+            if self.password_timer is not None:
+                self.after_cancel(self.password_timer)
+            self.password_timer = self.after(60000, lambda fp=self.password_fingerprint: self.clear_owner_password(fp))
+            self._set_result("Copied Owner password (clipboard clears automatically in 60s).")
+            return True
+        except ValueError as exc:
+            messagebox.showerror("DevSpace", str(exc), parent=self.winfo_toplevel())
+            return False
+
+    def clear_owner_password(self, fingerprint):
+        self.password_timer = None
+        if fingerprint != self.password_fingerprint:
+            return
+        try:
+            top = self.winfo_toplevel()
+            if sha256(top.clipboard_get().encode("utf-8")).hexdigest() == fingerprint:
+                top.clipboard_clear()
+                top.update()
+        except tk.TclError:
+            pass
+
+    def connect(self):
+        if not self.copy():
+            return
+        link, _hint = CLIENTS[self.client.get()]
+        if link:
+            base = normalize_url(self.base.get())
+            target = f"{link}{base}/mcp" if link.endswith("mcp_url=") and base else link
+            webbrowser.open(target)
+            self._set_result(f"Copied MCP URL and opened {self.client.get()} setup.")
+
+    def save(self):
+        if self.busy:
+            return
+        try:
+            if self.original is None:
+                raise ValueError("No valid config loaded. Click Reload first.")
+            roots = list(self.list.get(0, "end")) if self.roots_changed else None
+            self.original = save_config(self.path, self.base.get(), roots, self.original)
+            self.load()
+            self._set_result("Saved DevSpace config. Restart devspace.service to apply.")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("DevSpace", str(exc), parent=self.winfo_toplevel())
+
+    def _background(self, message, task):
+        if self.busy:
+            return
+        self.busy = True
+        self._set_result(message)
+
+        def run():
+            try:
+                self.events.put(("ok", task()))
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                self.events.put(("err", str(exc)))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def check(self):
+        try:
+            base = normalize_url(self.base.get())
+        except ValueError as exc:
+            messagebox.showerror("DevSpace", str(exc), parent=self.winfo_toplevel())
+            return
+        cfg = dict(self.config)
+        self._background("Checking DevSpace service & MCP endpoints...", lambda: status(cfg, base))
+
+    def restart(self):
+        try:
+            base = normalize_url(self.base.get())
+        except ValueError as exc:
+            messagebox.showerror("DevSpace", str(exc), parent=self.winfo_toplevel())
+            return
+        cfg = dict(self.config)
+
+        def task():
+            service_action("restart")
+            return "Restarted devspace.service.\n" + status(cfg, base)
+
+        self._background("Restarting devspace.service...", task)
+
+    def poll(self):
+        try:
+            while True:
+                kind, text = self.events.get_nowait()
+                self.busy = False
+                if kind == "ok":
+                    self._set_result(text)
+                else:
+                    self._set_result(f"Error: {text}")
+                    messagebox.showerror("DevSpace", text, parent=self.winfo_toplevel())
+        except queue.Empty:
+            pass
+        if self.winfo_exists():
+            self.poll_timer = self.after(120, self.poll)
+
+    def on_destroy(self, event):
+        if event.widget is not self:
+            return
+        if self.poll_timer is not None:
+            try:
+                self.after_cancel(self.poll_timer)
+            except tk.TclError:
+                pass
+            self.poll_timer = None
+        if self.password_timer is not None:
+            try:
+                self.after_cancel(self.password_timer)
+            except tk.TclError:
+                pass
+            self.password_timer = None
 
 
 def main(argv=None):

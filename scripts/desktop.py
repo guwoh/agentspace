@@ -17,6 +17,10 @@ from agentspace import initialize, verify
 from desktop_core import (AI_LINKS, MODES, TASK_MODES, compile_task, backup, create_demo, filter_projects, make_prompt, project_files,
                           load_feature_map, check_feature_map, find_features, feature_routes, make_feature_prompt,
                           read_text, registry, restore, root_path, save_skill, skills, calendar_events, save_calendar_event)
+from devspace_gui import DevSpacePanel
+from spatial_bridge import (ADAPTERS, DEFAULT_PORT, DEFAULT_TAILSCALE_HTTPS_PORT, SpatialBridge, SpatialBridgeError,
+                            discover_spatial_dir, load_spatial_config, save_spatial_config,
+                            set_tailscale_serve, tailscale_serve_status)
 
 VERSION = "0.3.0-dev"
 
@@ -51,15 +55,29 @@ class Desktop:
         self.search = tk.StringVar()
         self.show_unregistered = tk.BooleanVar(value=False)
         self.font_size = 10
+        spatial_cfg = load_spatial_config()
+        detected_spatial = discover_spatial_dir()
+        self.spatial_port = tk.StringVar(value=str(spatial_cfg.get("port", DEFAULT_PORT)))
+        self.spatial_dir = tk.StringVar(value=str(detected_spatial) if detected_spatial else "")
+        self.spatial_bridge = SpatialBridge(
+            spatial_dir=self.spatial_dir.get() or None,
+            port=spatial_cfg.get("port", DEFAULT_PORT),
+        )
+        self.spatial_rooms = []
+        self.spatial_poll_job = None
+        self.spatial_tab_index = 0
         self._setup_style()
         self._build()
+        self.window.protocol("WM_DELETE_WINDOW", self.on_close)
         self.task_project = self.project_id.get()
         self.project_id.trace_add("write", lambda *_: self.on_task_project_changed())
         for var in (self.provider, self.mode, self.new_root, self.task_mode,
                     self.task_feature, self.task_tests):
             var.trace_add("write", lambda *_: self.invalidate_prompt())
-        self.task_text.bind("<<Modified>>", self.on_task_modified)
-        self.skill_list.bind("<<ListboxSelect>>", lambda _: self.invalidate_prompt(), add="+")
+        if hasattr(self, "task_text"):
+            self.task_text.bind("<<Modified>>", self.on_task_modified)
+        if hasattr(self, "skill_list"):
+            self.skill_list.bind("<<ListboxSelect>>", lambda _: self.invalidate_prompt(), add="+")
         self.window.update_idletasks()
         self.fit_initial_window()
         self.search.trace_add("write", lambda *_: self.guard(self.render_projects))
@@ -68,6 +86,8 @@ class Desktop:
         self.window.bind("<Control-minus>", lambda _: self.change_font(-1))
         self.window.bind("<Control-0>", lambda _: self.set_font(10))
         self.window.bind("<Control-f>", lambda _: self.focus_search())
+        self.window.bind("<Control-Shift-T>", lambda _: self.guard(self.toggle_spatial_tailscale))
+        self.window.bind("<Control-Shift-t>", lambda _: self.guard(self.toggle_spatial_tailscale))
         if initial_root:
             self.guard(self.refresh)
 
@@ -167,10 +187,13 @@ class Desktop:
         tabs = self.tabs = ttk.Notebook(self.window, width=1, height=1)
         tabs.pack(fill="both", expand=True, padx=18, pady=(0, 10))
         self.page_views = []
-        for label, builder in (("Projects", self.build_projects), ("Prompt Compiler", self.build_prompt),
-                               ("History", self.build_history), ("Skills", self.build_skills),
-                               ("Connect", self.build_connections), ("Settings", self.build_backup),
-                               ("Feature map", self.build_features), ("Calendar", self.build_calendar)):
+        for label, builder in (
+            ("Control Hub", self.build_spatial),
+            ("DevSpace & MCP", self.build_devspace),
+            ("Projects & Prompt", self.build_projects_and_prompt),
+            ("Calendar", self.build_calendar),
+            ("Backup", self.build_backup),
+        ):
             shell = ttk.Frame(tabs)
             tabs.add(shell, text=label)
             canvas = tk.Canvas(shell, bg="#eef2f6", highlightthickness=0, borderwidth=0)
@@ -191,6 +214,10 @@ class Desktop:
             canvas.bind("<MouseWheel>", lambda e, c=canvas: c.yview_scroll(-1 if e.delta > 0 else 1, "units"))
             canvas.bind("<Button-4>", lambda e, c=canvas: c.yview_scroll(-1, "units"))
             canvas.bind("<Button-5>", lambda e, c=canvas: c.yview_scroll(1, "units"))
+            if label=="Calendar":
+                self.calendar_canvas=canvas
+                self.calendar_page=page
+                self.bind_calendar_wheel(canvas)
         self.tabs.bind("<<NotebookTabChanged>>", self.on_tab_changed)
         self.status_label = ttk.Label(self.window, textvariable=self.status, style="Muted.TLabel",
                                       padding=(18, 5, 18, 12))
@@ -223,6 +250,37 @@ class Desktop:
         for canvas, page, handle in self.page_views:
             self.fit_page(canvas, page, handle)
 
+    @staticmethod
+    def wheel_units(event):
+        if getattr(event,"num",None)==4:return -1
+        if getattr(event,"num",None)==5:return 1
+        delta=getattr(event,"delta",0)
+        return (-1 if delta>0 else 1)*max(1,abs(delta)//120) if delta else 0
+
+    def scroll_calendar(self,event):
+        units=self.wheel_units(event)
+        if not units:return "break"
+        widget=event.widget
+        target=None
+        while widget is not None:
+            if widget in (self.calendar_tree,self.calendar_notes):
+                target=widget
+                break
+            widget=getattr(widget,"master",None)
+        if target is not None:
+            first,last=target.yview()
+            if (units<0 and first>0) or (units>0 and last<1):
+                target.yview_scroll(units,"units")
+                return "break"
+        self.calendar_canvas.yview_scroll(units,"units")
+        return "break"
+
+    def bind_calendar_wheel(self,widget):
+        for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
+            widget.bind(sequence,self.scroll_calendar)
+        for child in widget.winfo_children():
+            self.bind_calendar_wheel(child)
+
     def build_calendar(self, page):
         ttk.Label(page,text="Calendar · Lịch hẹn",style="Heading.TLabel").pack(anchor="w")
         ttk.Label(page,text="Private workspace · local dates and times · blank time = not agreed · no automatic alarm",
@@ -242,19 +300,33 @@ class Desktop:
         self.calendar_grid=ttk.Frame(page);self.calendar_grid.pack(fill="x",pady=8)
         for col in range(7):self.calendar_grid.columnconfigure(col,weight=1)
         ttk.Label(page,textvariable=self.calendar_summary,style="Muted.TLabel").pack(anchor="w",pady=4)
-        self.calendar_tree=ttk.Treeview(page,columns=("date","time","title","project","status"),
-                                      show="headings",selectmode="browse",height=7)
+        event_list=ttk.Frame(page);event_list.pack(fill="x")
+        self.calendar_tree=ttk.Treeview(event_list,columns=("date","time","title","project","status"),
+                                      show="headings",selectmode="browse",height=5)
+        list_scroll=ttk.Scrollbar(event_list,orient="vertical",command=self.calendar_tree.yview)
+        self.calendar_tree.configure(yscrollcommand=list_scroll.set)
+        list_scroll.pack(side="right",fill="y")
         for col,label,width in (("date","Date",105),("time","Time",95),("title","Appointment",260),
                                 ("project","Project",140),("status","Status",90)):
             self.calendar_tree.heading(col,text=label)
             self.calendar_tree.column(col,width=width,minwidth=60,stretch=col=="title")
-        self.calendar_tree.pack(fill="x",expand=False)
+        self.calendar_tree.pack(side="left",fill="both",expand=True)
+        self.calendar_tree.bind("<<TreeviewSelect>>",lambda _:self.show_calendar_detail())
         self.calendar_tree.bind("<Double-1>",lambda _:self.guard(lambda:self.edit_calendar(self.selected_calendar())))
         buttons=ttk.Frame(page);buttons.pack(fill="x",pady=5)
         self.button(buttons,"Edit",lambda:self.edit_calendar(self.selected_calendar()),side="left")
         self.button(buttons,"Mark done",lambda:self.calendar_status("done"),side="left",padx=4)
         self.button(buttons,"Cancel event",lambda:self.calendar_status("cancelled"),side="left")
         self.button(buttons,"Show month",lambda:self.select_calendar_day(None),side="right")
+        detail=ttk.LabelFrame(page,text="Event details",padding=8)
+        detail.pack(fill="both",expand=True,pady=(6,4))
+        self.calendar_detail_title=tk.StringVar(value="Select an event to read its notes.")
+        self.calendar_detail_meta=tk.StringVar()
+        ttk.Label(detail,textvariable=self.calendar_detail_title,font=self.bold_font,wraplength=620).pack(anchor="w")
+        ttk.Label(detail,textvariable=self.calendar_detail_meta,style="Muted.TLabel",wraplength=620).pack(anchor="w",pady=(2,5))
+        self.calendar_notes=self.text_area(detail,readonly=True)
+        self.calendar_notes.configure(font=self.body_font,height=6,spacing1=2,spacing3=3)
+        self.calendar_notes.tag_configure("bullet",lmargin1=8,lmargin2=24)
         ttk.Label(page,text="Events remain in your private calendar.json, including completed and cancelled entries.",
                   style="Muted.TLabel",wraplength=740).pack(anchor="w",pady=4)
         self.render_calendar()
@@ -290,14 +362,37 @@ class Desktop:
                 ttk.Button(self.calendar_grid,text=label,style=style,
                            command=lambda d=day:self.guard(lambda:self.select_calendar_day(d))).grid(
                                row=row,column=col,sticky="ew",padx=2,pady=2)
+        previous=self.calendar_tree.selection()
         self.calendar_tree.delete(*self.calendar_tree.get_children())
         visible=[e for e in self.calendar_rows if e["date"].startswith(month.isoformat()[:7])
                  and (self.calendar_day is None or e["date"]==self.calendar_day)]
         for e in visible:
             self.calendar_tree.insert("","end",iid=e["id"],values=(e["date"],e["time"] or "Not set",
                 e["title"],e["project"] or "—",e["status"]))
+        if previous and self.calendar_tree.exists(previous[0]):
+            self.calendar_tree.selection_set(previous[0])
+            self.calendar_tree.see(previous[0])
+        elif len(visible)==1:
+            self.calendar_tree.selection_set(visible[0]["id"])
+        self.show_calendar_detail()
+        if hasattr(self,"calendar_canvas"):
+            self.bind_calendar_wheel(self.calendar_page)
         self.calendar_summary.set(f"{self.calendar_day or month.strftime('%B %Y')} · {len(visible)} event(s)" +
             (" · no workspace loaded" if self.loaded_root is None else ""))
+
+    def show_calendar_detail(self):
+        selected=self.calendar_tree.selection()
+        event=next((e for e in self.calendar_rows if selected and e["id"]==selected[0]),None)
+        self.calendar_detail_title.set(event["title"] if event else "Select an event to read its notes.")
+        self.calendar_detail_meta.set(
+            f'{event["date"]} · {event["time"] or "Time not set"} · {event["project"] or "No project"} · {event["status"]}'
+            if event else "")
+        self.show_text(self.calendar_notes,(event["notes"] or "No notes.") if event else "")
+        if event:
+            for line_no,line in enumerate(event["notes"].splitlines(),1):
+                if line.lstrip().startswith(("• ","- ","* ")):
+                    self.calendar_notes.tag_add("bullet",f"{line_no}.0",f"{line_no}.end+1c")
+        self.calendar_notes.yview_moveto(0)
 
     def selected_calendar(self):
         selected=self.calendar_tree.selection()
@@ -310,14 +405,32 @@ class Desktop:
             event=dict(id=None,date=self.calendar_day or date.today().isoformat(),time="",title="",
                        project=self.project_id.get(),notes="",status="planned")
         dialog=tk.Toplevel(self.window);dialog.title("Calendar event")
-        dialog.transient(self.window);dialog.grab_set()
+        dialog.transient(self.window)
+        dialog.geometry(f"{min(780,int(dialog.winfo_screenwidth()*.9))}x{min(580,int(dialog.winfo_screenheight()*.85))}")
         form=ttk.Frame(dialog,padding=16);form.pack(fill="both",expand=True)
         form.columnconfigure(1,weight=1)
+        form.rowconfigure(5,weight=1)
         fields={}
         for row,(key,label) in enumerate((("title","Title"),("date","Date (YYYY-MM-DD)"),
                 ("time","Time (HH:MM or blank)"),("project","Project (optional)"),
                 ("status","Status"),("notes","Notes"))):
-            ttk.Label(form,text=label).grid(row=row,column=0,sticky="w",pady=4,padx=(0,10))
+            ttk.Label(form,text=label).grid(row=row,column=0,sticky="nw" if key=="notes" else "w",pady=4,padx=(0,10))
+            if key=="notes":
+                notes_frame=ttk.Frame(form)
+                notes_frame.grid(row=row,column=1,sticky="nsew",pady=4)
+                notes=tk.Text(notes_frame,wrap="word",undo=True,font=self.body_font,width=1,height=8,
+                              bg="white",fg="#18273b",padx=8,pady=8)
+                scroll=ttk.Scrollbar(notes_frame,orient="vertical",command=notes.yview)
+                notes.configure(yscrollcommand=scroll.set)
+                scroll.pack(side="right",fill="y")
+                notes.pack(side="left",fill="both",expand=True)
+                notes.insert("1.0",event[key])
+                def scroll_notes(e):
+                    notes.yview_scroll(self.wheel_units(e),"units")
+                    return "break"
+                for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
+                    notes.bind(sequence,scroll_notes)
+                continue
             var=fields[key]=tk.StringVar(master=dialog,value=event[key])
             if key=="project":
                 widget=ttk.Combobox(form,textvariable=var,values=[""]+[p["id"] for p in self.projects],state="readonly")
@@ -328,13 +441,31 @@ class Desktop:
         def submit():
             if self.active_root()!=root:raise ValueError("Workspace changed.")
             result=save_calendar_event(root,event_id=event["id"],**{k:v.get() for k,v in fields.items() if k!="date"},
-                                      day=fields["date"].get())
+                                      day=fields["date"].get(),notes=notes.get("1.0","end-1c"))
             self.calendar_month=date.fromisoformat(result["date"]).replace(day=1)
             self.calendar_day=result["date"]
-            self.refresh_calendar();dialog.destroy()
+            self.refresh_calendar()
+            self.calendar_tree.selection_set(result["id"])
+            self.calendar_tree.see(result["id"])
+            self.show_calendar_detail()
+            dialog.destroy()
             self.status.set("Calendar event saved locally. No reminder scheduled.")
         ttk.Button(form,text="Save",style="Accent.TButton",command=lambda:self.guard(submit)).grid(row=6,column=1,sticky="e",pady=8)
         ttk.Button(form,text="Close",command=dialog.destroy).grid(row=6,column=0,sticky="w",pady=8)
+        dialog.bind("<Escape>",lambda _:dialog.destroy())
+        dialog.protocol("WM_DELETE_WINDOW",dialog.destroy)
+        # Wayland/X11 may map a new transient asynchronously. Grab only after
+        # the fully constructed dialog is visible, not immediately on creation.
+        try:
+            dialog.update_idletasks()
+            if not dialog.winfo_viewable():
+                dialog.wait_visibility()
+            dialog.grab_set()
+            notes.focus_set()
+        except tk.TclError:
+            if dialog.winfo_exists():
+                dialog.destroy()
+                raise
 
     def calendar_status(self,status):
         event=self.selected_calendar()
@@ -382,8 +513,7 @@ class Desktop:
         actions = (("Copy resume prompt", self.quick_resume, True),
                    ("Start project", lambda: self.switch_prompt("Resume"), False),
                    ("New project", self.new_project, False),
-                   ("Check context", self.check_context, False),
-                   ("View history", lambda: self.tabs.select(2), False))
+                   ("Check context", self.check_context, False))
         for i, (label, callback, accent) in enumerate(actions):
             ttk.Button(buttons, text=label, command=lambda cb=callback: self.guard(cb),
                        style="Accent.TButton" if accent else "TButton").grid(
@@ -440,6 +570,23 @@ class Desktop:
                        style="Accent.TButton" if i == 0 else "TButton").grid(
                            row=0, column=i, sticky="ew", padx=3, pady=3)
             buttons.columnconfigure(i, weight=1)
+
+    def build_projects_and_prompt(self, page):
+        top_section = ttk.Frame(page)
+        top_section.pack(fill="both", expand=True, pady=(0, 10))
+        self.build_projects(top_section)
+        ttk.Separator(page).pack(fill="x", pady=10)
+        bottom_section = ttk.Frame(page)
+        bottom_section.pack(fill="both", expand=True)
+        self.build_prompt(bottom_section)
+
+    def build_devspace(self, page):
+        self.devspace_panel = DevSpacePanel(
+            page,
+            body_font=self.body_font,
+            status_callback=self.status.set,
+        )
+        self.devspace_panel.pack(fill="both", expand=True)
 
     def build_history(self, page):
         ttk.Label(page, text="Context and session history", style="Heading.TLabel").pack(anchor="w", pady=(0, 12))
@@ -499,8 +646,492 @@ class Desktop:
         self.feature_key = None
 
     def on_tab_changed(self, event):
-        if self.tabs.index(self.tabs.select()) == 6:
-            self.guard(self.reload_features)
+        selected = self.tabs.index(self.tabs.select())
+        if selected == 3:
+            self.guard(self.refresh_calendar)
+        if selected == self.spatial_tab_index:
+            self.sync_spatial_project()
+            self.guard(self.refresh_spatial)
+        else:
+            self.stop_spatial_polling()
+
+    def build_spatial(self, page):
+        ttk.Label(page, text="Control Hub · Spatial Office & Tailscale", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(
+            page,
+            text="Start/stop the local Spatial Engine, toggle Tailscale Remote (Ctrl+Shift+T), and launch agents. Use the Web Office for live rooms, terminals & approvals.",
+            style="Muted.TLabel",
+            wraplength=760,
+        ).pack(anchor="w", pady=(4, 10))
+
+        # Engine directory & port bar
+        cfg_row = ttk.Frame(page)
+        cfg_row.pack(fill="x", pady=(0, 6))
+        ttk.Label(cfg_row, text="Engine folder").pack(side="left", padx=(0, 6))
+        ttk.Entry(cfg_row, textvariable=self.spatial_dir).pack(side="left", fill="x", expand=True)
+        self.button(cfg_row, "Browse", self.browse_spatial_dir, side="left", padx=5)
+        ttk.Label(cfg_row, text="Port").pack(side="left", padx=(6, 4))
+        ttk.Entry(cfg_row, textvariable=self.spatial_port, width=7).pack(side="left")
+
+        # Engine control bar
+        ctrl = ttk.Frame(page)
+        ctrl.pack(fill="x", pady=(0, 6))
+        self.spatial_badge = ttk.Label(ctrl, text="Stopped · http://127.0.0.1:47831/", font=self.bold_font)
+        self.spatial_badge.pack(side="left", padx=(0, 12))
+        self.button(ctrl, "Start Engine", self.start_spatial_engine, True, side="left", padx=3)
+        self.button(ctrl, "Stop Engine", self.stop_spatial_engine, side="left", padx=3)
+        self.button(ctrl, "Open Isometric Office", self.open_spatial_office, side="left", padx=3)
+        self.button(ctrl, "Refresh", self.refresh_spatial, side="right", padx=3)
+
+        # Tailscale Remote Access bar (tailnet-only HTTPS toggle + Ctrl+Shift+T shortcut)
+        ts_bar = ttk.Frame(page)
+        ts_bar.pack(fill="x", pady=(0, 12))
+        self.spatial_tailscale_state = {"available": False, "active": False, "url": ""}
+        self.spatial_ts_badge = ttk.Label(ts_bar, text="Tailscale Remote: Checking...", style="Muted.TLabel")
+        self.spatial_ts_badge.pack(side="left", padx=(0, 10))
+        self.spatial_ts_toggle_btn = ttk.Button(
+            ts_bar,
+            text="Tailscale ON (Ctrl+Shift+T)",
+            command=lambda: self.guard(self.toggle_spatial_tailscale),
+        )
+        self.spatial_ts_toggle_btn.pack(side="left", padx=3)
+        self.spatial_ts_copy_btn = ttk.Button(
+            ts_bar,
+            text="Copy Tailscale URL",
+            state="disabled",
+            command=lambda: self.guard(self.copy_spatial_tailscale_url),
+        )
+        self.spatial_ts_copy_btn.pack(side="left", padx=3)
+        self.spatial_ts_open_btn = ttk.Button(
+            ts_bar,
+            text="Open Remote",
+            state="disabled",
+            command=lambda: self.guard(self.open_spatial_tailscale_url),
+        )
+        self.spatial_ts_open_btn.pack(side="left", padx=3)
+
+        # Quick Launch Agent Room (defaults to agy-work)
+        launch_box = ttk.LabelFrame(page, text="Quick Launch Agent Room", padding=10)
+        launch_box.pack(fill="x", pady=(0, 10))
+        self.spatial_project_label = ttk.Label(
+            launch_box,
+            text="Active project: (none selected — choose one in Projects & Prompt tab or set a workspace path below)",
+            style="Muted.TLabel",
+            wraplength=740,
+        )
+        self.spatial_project_label.pack(anchor="w", pady=(0, 6))
+
+        form_row1 = ttk.Frame(launch_box)
+        form_row1.pack(fill="x", pady=2)
+        self.spatial_room_name = tk.StringVar(value="Work Agent")
+        self.spatial_adapter = tk.StringVar(value="agy-work")
+        self.spatial_cwd = tk.StringVar(value="")
+        self.spatial_task = tk.StringVar(value="")
+
+        ttk.Label(form_row1, text="Room Name").pack(side="left", padx=(0, 4))
+        ttk.Entry(form_row1, textvariable=self.spatial_room_name, width=22).pack(side="left", padx=(0, 10))
+        ttk.Label(form_row1, text="Adapter").pack(side="left", padx=(0, 4))
+        adapter_combo = ttk.Combobox(
+            form_row1,
+            textvariable=self.spatial_adapter,
+            values=list(ADAPTERS),
+            state="readonly",
+            width=11,
+        )
+        adapter_combo.pack(side="left", padx=(0, 10))
+        ttk.Label(form_row1, text="Initial Task (optional)").pack(side="left", padx=(0, 4))
+        ttk.Entry(form_row1, textvariable=self.spatial_task).pack(side="left", fill="x", expand=True)
+
+        form_row2 = ttk.Frame(launch_box)
+        form_row2.pack(fill="x", pady=(6, 0))
+        ttk.Label(form_row2, text="Workspace").pack(side="left", padx=(0, 6))
+        ttk.Entry(form_row2, textvariable=self.spatial_cwd).pack(side="left", fill="x", expand=True)
+        self.button(form_row2, "Browse", self.browse_spatial_cwd, side="left", padx=5)
+        self.button(form_row2, "+ Launch Project Room", self.launch_spatial_project_room, True, side="left", padx=(4, 0))
+
+        self.spatial_rooms_summary = ttk.Label(
+            page,
+            text="Active Rooms: 0 · Open Isometric Office to manage multi-floor rooms, terminals & approvals.",
+            style="Muted.TLabel",
+            wraplength=760,
+        )
+        self.spatial_rooms_summary.pack(anchor="w", pady=(4, 0))
+
+    def _sync_bridge_settings(self):
+        port_raw = self.spatial_port.get().strip() or str(DEFAULT_PORT)
+        try:
+            port_val = int(port_raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid Spatial Engine port: {port_raw}") from exc
+        if port_val < 1 or port_val > 65535:
+            raise ValueError("Spatial Engine port must be between 1 and 65535.")
+        if self.spatial_bridge.port != port_val:
+            self.spatial_bridge.port = port_val
+            self.spatial_bridge._token = None
+        dir_raw = self.spatial_dir.get().strip()
+        if dir_raw and str(self.spatial_bridge.spatial_dir or "") != str(Path(dir_raw).expanduser()):
+            try:
+                self.spatial_bridge.set_spatial_dir(dir_raw, persist=False)
+            except SpatialBridgeError:
+                pass
+        if self.loaded_root is not None:
+            self.spatial_bridge.set_agentspace_root(self.loaded_root)
+
+    def _resolve_active_project_cwd(self):
+        pid = self.project_id.get().strip()
+        if pid and self.loaded_root is not None:
+            proj = next((p for p in self.projects if p["id"] == pid), None)
+            if proj and proj.get("root"):
+                candidate = Path(proj["root"]).expanduser()
+                if not candidate.is_absolute():
+                    candidate = self.loaded_root / candidate
+                return str(candidate.resolve()), proj
+            return str(self.loaded_root), proj
+        if self.loaded_root is not None:
+            return str(self.loaded_root), None
+        return "", None
+
+    def sync_spatial_project(self):
+        if not hasattr(self, "spatial_project_label"):
+            return
+        cwd, proj = self._resolve_active_project_cwd()
+        pid = self.project_id.get().strip()
+        if pid and proj:
+            self.spatial_project_label.configure(
+                text=f"Active project: {pid} ({proj['name']}) · {cwd}"
+            )
+            self.spatial_cwd.set(cwd)
+            self.spatial_room_name.set(f"{pid} ({self.spatial_adapter.get()})")
+        elif cwd:
+            self.spatial_project_label.configure(
+                text=f"Active workspace: {cwd} (select a project in Projects tab to bind a project root)"
+            )
+            if not self.spatial_cwd.get().strip():
+                self.spatial_cwd.set(cwd)
+        else:
+            self.spatial_project_label.configure(
+                text="Active project: (none selected — choose one in Projects tab or set a workspace path below)"
+            )
+
+    def browse_spatial_dir(self):
+        chosen = filedialog.askdirectory(parent=self.window, title="Select Spatial AgentSpace directory")
+        if not chosen:
+            return
+        resolved = self.spatial_bridge.set_spatial_dir(chosen, persist=True)
+        self.spatial_dir.set(str(resolved))
+        self.status.set(f"Spatial Engine directory saved: {resolved}")
+
+    def browse_spatial_cwd(self):
+        chosen = filedialog.askdirectory(parent=self.window, title="Select room workspace directory")
+        if chosen:
+            self.spatial_cwd.set(chosen)
+
+    def start_spatial_engine(self):
+        self._sync_bridge_settings()
+        dir_raw = self.spatial_dir.get().strip()
+        if dir_raw:
+            self.spatial_bridge.set_spatial_dir(dir_raw, persist=True)
+        save_spatial_config(port=self.spatial_bridge.port)
+        self.status.set("Starting Spatial Engine on loopback...")
+        self.window.update_idletasks()
+        st = self.spatial_bridge.start_engine(
+            port=self.spatial_bridge.port,
+            demo=False,
+            agentspace_root=self.loaded_root,
+        )
+        self.refresh_spatial()
+        self.status.set(f"Spatial Engine running at {st['url']}")
+
+    def stop_spatial_engine(self):
+        self._sync_bridge_settings()
+        self.stop_spatial_polling()
+        self.spatial_bridge.stop_engine()
+        self.refresh_spatial()
+        self.status.set("Spatial Engine stopped.")
+
+    def open_spatial_office(self):
+        self._sync_bridge_settings()
+        webbrowser.open(self.spatial_bridge.dashboard_url())
+        self.status.set(f"Opened {self.spatial_bridge.dashboard_url()} in browser.")
+
+    def refresh_spatial_tailscale(self):
+        if not hasattr(self, "spatial_ts_badge"):
+            return
+        st = tailscale_serve_status(
+            https_port=DEFAULT_TAILSCALE_HTTPS_PORT,
+            target_port=self.spatial_bridge.port or DEFAULT_PORT,
+        )
+        self.spatial_tailscale_state = st
+        if not st.get("available"):
+            self.spatial_ts_badge.configure(text="Tailscale Remote: CLI not installed")
+            self.spatial_ts_toggle_btn.configure(text="Tailscale Unavailable", state="disabled")
+            self.spatial_ts_copy_btn.configure(state="disabled")
+            self.spatial_ts_open_btn.configure(state="disabled")
+            return
+        url = st.get("url") or ""
+        if st.get("active"):
+            self.spatial_ts_badge.configure(text=f"Tailscale Remote: ON · {url or 'tailnet'}")
+            self.spatial_ts_toggle_btn.configure(text="Turn Tailscale OFF (Ctrl+Shift+T)", state="normal")
+            self.spatial_ts_copy_btn.configure(state="normal" if url else "disabled")
+            self.spatial_ts_open_btn.configure(state="normal" if url else "disabled")
+        else:
+            self.spatial_ts_badge.configure(text="Tailscale Remote: OFF (local 127.0.0.1 only)")
+            self.spatial_ts_toggle_btn.configure(text="Turn Tailscale ON (Ctrl+Shift+T)", state="normal")
+            self.spatial_ts_copy_btn.configure(state="disabled")
+            self.spatial_ts_open_btn.configure(state="disabled")
+
+    def toggle_spatial_tailscale(self):
+        self._sync_bridge_settings()
+        cur = tailscale_serve_status(
+            https_port=DEFAULT_TAILSCALE_HTTPS_PORT,
+            target_port=self.spatial_bridge.port or DEFAULT_PORT,
+        )
+        target_enable = not bool(cur.get("active"))
+        action_label = "Enabling" if target_enable else "Disabling"
+        self.status.set(f"{action_label} Tailscale Remote (port {DEFAULT_TAILSCALE_HTTPS_PORT})...")
+        self.window.update_idletasks()
+        updated = set_tailscale_serve(
+            enable=target_enable,
+            https_port=DEFAULT_TAILSCALE_HTTPS_PORT,
+            target_port=self.spatial_bridge.port or DEFAULT_PORT,
+        )
+        self.refresh_spatial_tailscale()
+        if updated.get("active"):
+            self.status.set(f"Tailscale Remote ON: {updated.get('url')}")
+        else:
+            self.status.set("Tailscale Remote OFF (loopback only).")
+
+    def copy_spatial_tailscale_url(self):
+        url = self.spatial_tailscale_state.get("url") or ""
+        if not url:
+            raise ValueError("Tailscale Remote URL is not active.")
+        self.window.clipboard_clear()
+        self.window.clipboard_append(url)
+        self.status.set(f"Copied Tailscale URL: {url}")
+
+    def open_spatial_tailscale_url(self):
+        url = self.spatial_tailscale_state.get("url") or ""
+        if not url:
+            raise ValueError("Tailscale Remote URL is not active.")
+        webbrowser.open(url)
+        self.status.set(f"Opened {url} in browser.")
+
+    def launch_spatial_project_room(self):
+        self._sync_bridge_settings()
+        cwd = self.spatial_cwd.get().strip()
+        if not cwd:
+            cwd, _ = self._resolve_active_project_cwd()
+        if not cwd:
+            raise ValueError("Choose a project or workspace directory first.")
+        name = self.spatial_room_name.get().strip() or (self.project_id.get().strip() or "Agent Room")
+        adapter = self.spatial_adapter.get().strip() or "shell"
+        task = self.spatial_task.get().strip() or None
+        if self.spatial_bridge.health(timeout=1.0) is None:
+            self.start_spatial_engine()
+        room = self.spatial_bridge.create_room(
+            name=name,
+            adapter=adapter,
+            cwd=cwd,
+            task=task,
+            auto_start=True,
+        )
+        self.refresh_spatial()
+        if room and room.get("roomId") and hasattr(self, "spatial_tree") and self.spatial_tree.exists(room["roomId"]):
+            self.spatial_tree.selection_set(room["roomId"])
+            self.update_spatial_selection_ui()
+        self.status.set(f"Launched Spatial room '{name}' ({adapter}).")
+
+    def _selected_spatial_room(self):
+        sel = self.spatial_tree.selection()
+        if not sel:
+            raise ValueError("Select a room first.")
+        room_id = sel[0]
+        return next((r for r in self.spatial_rooms if r.get("roomId") == room_id), None)
+
+    def spatial_room_action(self, action):
+        self._sync_bridge_settings()
+        room = self._selected_spatial_room()
+        if not room:
+            raise ValueError("Selected room is no longer present. Refresh.")
+        rid = room["roomId"]
+        if action == "start":
+            self.spatial_bridge.start_room(rid)
+            self.status.set(f"Started room {rid}.")
+        elif action == "stop":
+            self.spatial_bridge.stop_room(rid)
+            self.status.set(f"Stopped room {rid}.")
+        elif action == "restart":
+            self.spatial_bridge.restart_room(rid)
+            self.status.set(f"Restarted room {rid}.")
+        elif action == "delete":
+            if not messagebox.askyesno(
+                "Delete room",
+                f"Delete room '{room.get('name', rid)}'?",
+                parent=self.window,
+            ):
+                return
+            self.spatial_bridge.delete_room(rid)
+            self.status.set(f"Deleted room {rid}.")
+        self.refresh_spatial()
+
+    def send_spatial_input(self):
+        self._sync_bridge_settings()
+        room = self._selected_spatial_room()
+        if not room:
+            raise ValueError("Select a running room first.")
+        text = self.spatial_input.get()
+        if not text:
+            return
+        self.spatial_bridge.send_input(room["roomId"], text + "\n")
+        self.spatial_input.set("")
+        self.status.set(f"Sent input to {room.get('name', room['roomId'])}.")
+
+    def respond_spatial_prompt(self, response):
+        self._sync_bridge_settings()
+        room = self._selected_spatial_room()
+        if not room or not room.get("pendingInput"):
+            raise ValueError("Selected room has no pending approval prompt.")
+        prompt = room["pendingInput"]
+        options = prompt.get("options") or []
+        chosen = response
+        if options and response not in options:
+            if response == "yes":
+                chosen = next((o for o in options if o.lower() in ("y", "yes", "approve", "allow")), options[0])
+            elif response == "no":
+                chosen = next((o for o in options if o.lower() in ("n", "no", "deny", "reject")), options[-1])
+        self.spatial_bridge.respond_prompt(
+            room["roomId"],
+            prompt["id"],
+            chosen,
+            run_id=room.get("runId"),
+            expected_version=room.get("version"),
+        )
+        self.status.set(f"Sent manual response '{chosen}' to {room.get('name', room['roomId'])}.")
+        self.refresh_spatial()
+
+    def update_spatial_selection_ui(self):
+        sel = self.spatial_tree.selection()
+        room = next((r for r in self.spatial_rooms if sel and r.get("roomId") == sel[0]), None)
+        pending = room.get("pendingInput") if room and room.get("status") == "WAITING_INPUT" else None
+        if pending:
+            opts = ", ".join(pending.get("options") or ["yes", "no"])
+            self.spatial_prompt_text.set(
+                f"[{room.get('name', room.get('roomId'))}] {pending.get('message', 'Approval requested')} (options: {opts})"
+            )
+            self.spatial_approve_btn.configure(state="normal")
+            self.spatial_deny_btn.configure(state="normal")
+        else:
+            self.spatial_prompt_text.set("No pending approval prompt for the selected room.")
+            self.spatial_approve_btn.configure(state="disabled")
+            self.spatial_deny_btn.configure(state="disabled")
+
+    def refresh_spatial(self, silent=False):
+        try:
+            self._sync_bridge_settings()
+        except ValueError:
+            if not silent:
+                raise
+            return
+        if not silent:
+            self.refresh_spatial_tailscale()
+        st = self.spatial_bridge.status()
+        if st["running"]:
+            pid_part = f" · PID {st['pid']}" if st.get("pid") else ""
+            self.spatial_badge.configure(text=f"Running · {st['url']}{pid_part}")
+            try:
+                self.spatial_rooms = self.spatial_bridge.list_rooms()
+            except SpatialBridgeError:
+                if not silent:
+                    raise
+                self.spatial_rooms = []
+            self.render_spatial_rooms()
+            self.schedule_spatial_polling()
+        else:
+            self.spatial_badge.configure(text=f"Stopped · {st['url']}")
+            self.spatial_rooms = []
+            self.render_spatial_rooms()
+            self.stop_spatial_polling()
+
+    def render_spatial_rooms(self):
+        if hasattr(self, "spatial_rooms_summary"):
+            total = len(self.spatial_rooms)
+            working = sum(1 for r in self.spatial_rooms if r.get("status") == "WORKING")
+            waiting = sum(1 for r in self.spatial_rooms if r.get("status") == "WAITING_INPUT")
+            self.spatial_rooms_summary.configure(
+                text=(
+                    f"Active Rooms: {total} · Working: {working} · Waiting: {waiting}  "
+                    "· Open Isometric Office to manage multi-floor rooms, terminals & approvals."
+                )
+            )
+        if not hasattr(self, "spatial_tree"):
+            return
+        prev = self.spatial_tree.selection()
+        self.spatial_tree.delete(*self.spatial_tree.get_children())
+        for room in self.spatial_rooms:
+            rid = room.get("roomId", "")
+            proc = room.get("process") or {}
+            task = room.get("task") or {}
+            self.spatial_tree.insert(
+                "",
+                "end",
+                iid=rid,
+                values=(
+                    room.get("name", rid),
+                    room.get("adapter", ""),
+                    room.get("status", ""),
+                    proc.get("pid") if proc.get("pid") is not None else "—",
+                    task.get("name") or "—",
+                    room.get("cwd") or "—",
+                ),
+            )
+        if prev and self.spatial_tree.exists(prev[0]):
+            self.spatial_tree.selection_set(prev[0])
+        self.update_spatial_selection_ui()
+
+    def schedule_spatial_polling(self):
+        self.stop_spatial_polling()
+        if not self.window.winfo_exists():
+            return
+        try:
+            if self.tabs.index(self.tabs.select()) != self.spatial_tab_index:
+                return
+        except tk.TclError:
+            return
+        self.spatial_poll_job = self.window.after(2500, self._poll_spatial_tick)
+
+    def stop_spatial_polling(self):
+        if self.spatial_poll_job is not None:
+            try:
+                self.window.after_cancel(self.spatial_poll_job)
+            except tk.TclError:
+                pass
+            self.spatial_poll_job = None
+
+    def _poll_spatial_tick(self):
+        self.spatial_poll_job = None
+        if not self.window.winfo_exists():
+            return
+        try:
+            if self.tabs.index(self.tabs.select()) != self.spatial_tab_index:
+                return
+        except tk.TclError:
+            return
+        self.refresh_spatial(silent=True)
+
+    def on_close(self):
+        self.stop_spatial_polling()
+        if self.spatial_bridge._owned and self.spatial_bridge.health(timeout=0.5) is not None:
+            if messagebox.askyesno(
+                "Spatial Engine",
+                "Spatial Engine was started by AgentSpace Desktop. Stop it before exiting?",
+                parent=self.window,
+            ):
+                self.spatial_bridge.stop_engine()
+            else:
+                self.spatial_bridge._close_log_handle()
+        else:
+            self.spatial_bridge._close_log_handle()
+        self.window.destroy()
 
     def reload_features(self):
         self.feature_info = None
@@ -601,9 +1232,11 @@ class Desktop:
         self.bold_font.configure(size=size)
         style.configure(".", font=self.body_font)
         style.configure("Treeview", rowheight=max(26, int(self.body_font.metrics("linespace") * 1.7)))
-        self.history.configure(font=self.body_font)
-        self.skill_list.configure(font=self.body_font)
-        self.feature_list.configure(font=self.body_font)
+        for w_name in ("history", "skill_list", "feature_list"):
+            if hasattr(self, w_name):
+                getattr(self, w_name).configure(font=self.body_font)
+        if hasattr(self, "devspace_panel") and hasattr(self.devspace_panel, "list"):
+            self.devspace_panel.list.configure(font=self.body_font)
         self.status.set(f"Interface font size: {size} pt")
         self.window.update_idletasks()
         for canvas, page, handle in self.page_views:
@@ -625,10 +1258,13 @@ class Desktop:
                 self.project_id.set("")
                 self.project_combo.configure(values=[])
                 self.skill_names = []
-                self.skill_list.delete(0, "end")
+                if hasattr(self, "skill_list"):
+                    self.skill_list.delete(0, "end")
                 self.loaded_skill = None
-                self.show_text(self.skill_editor, "", readonly=False)
-                self.skill_title.configure(text="No skill open.")
+                if hasattr(self, "skill_editor"):
+                    self.show_text(self.skill_editor, "", readonly=False)
+                if hasattr(self, "skill_title"):
+                    self.skill_title.configure(text="No skill open.")
                 self.refresh_history()
                 self.show_text(self.prompt_text, "")
                 self.calendar_rows=[]
@@ -713,15 +1349,18 @@ class Desktop:
         self.summary.configure(text=f"{sum(p['registered'] for p in self.projects)} registered projects · {root}")
         previous_skills = [] if changed_workspace else self.selected_skills()
         self.skill_names = skills(root)
-        self.skill_list.delete(0, "end")
-        for i, name in enumerate(self.skill_names):
-            self.skill_list.insert("end", name)
-            if name in previous_skills:
-                self.skill_list.selection_set(i)
+        if hasattr(self, "skill_list"):
+            self.skill_list.delete(0, "end")
+            for i, name in enumerate(self.skill_names):
+                self.skill_list.insert("end", name)
+                if name in previous_skills:
+                    self.skill_list.selection_set(i)
         # Never carry an editor buffer into a different workspace.
         self.loaded_skill = None
-        self.show_text(self.skill_editor, "", readonly=False)
-        self.skill_title.configure(text="No skill open.")
+        if hasattr(self, "skill_editor"):
+            self.show_text(self.skill_editor, "", readonly=False)
+        if hasattr(self, "skill_title"):
+            self.skill_title.configure(text="No skill open.")
         if self.project_id.get() in self.tree.get_children():
             self.tree.selection_set(self.project_id.get())
         else:
@@ -730,10 +1369,11 @@ class Desktop:
         self.show_text(self.prompt_text, "")
         self.calendar_day=None
         self.refresh_calendar()
+        self.sync_spatial_project()
         self.status.set("Workspace refreshed. No context was changed.")
 
     def focus_search(self):
-        self.tabs.select(0)
+        self.tabs.select(2)
         self.search_entry.focus_set()
         return "break"
 
@@ -765,7 +1405,7 @@ class Desktop:
         self.project_id.set(selected[0])
         self.mode.set("Resume")
         self.copy_prompt()
-        self.tabs.select(1)
+        self.tabs.select(2)
 
     def choose_prompt_project(self):
         pid = self.project_id.get().strip()
@@ -788,27 +1428,34 @@ class Desktop:
             self.refresh_history()
 
     def refresh_history(self):
+        if not hasattr(self, "history"):
+            return
         self.history.delete(0, "end")
         self.files = project_files(self.active_root(), self.project_id.get()) if self.project_id.get() else []
         for rel in self.files:
             self.history.insert("end", rel.split("/", 2)[-1])
-        self.show_text(self.context_text, "")
+        if hasattr(self, "context_text"):
+            self.show_text(self.context_text, "")
         if self.files:
             self.history.selection_set(0)
             self.view_history()
 
     def view_history(self):
+        if not hasattr(self, "history"):
+            return
         chosen = self.history.curselection()
-        if chosen:
+        if chosen and hasattr(self, "context_text"):
             self.show_text(self.context_text, read_text(self.active_root(), self.files[chosen[0]]))
 
     def selected_skills(self):
+        if not hasattr(self, "skill_list"):
+            return []
         return [self.skill_names[i] for i in self.skill_list.curselection()
                 if i < len(self.skill_names)]
 
     def switch_prompt(self, mode):
         self.mode.set(mode)
-        self.tabs.select(1)
+        self.tabs.select(2)
         if not self.project_id.get():
             self.status.set("Choose a project, or use New project to begin.")
             return
@@ -840,6 +1487,7 @@ class Desktop:
         if pid != self.task_project:
             self.task_project = pid
             self.clear_task()
+        self.sync_spatial_project()
 
     def clear_task(self):
         self.task_text.delete("1.0", "end")
@@ -983,6 +1631,10 @@ def main():
             root = Path(directory) / "private"
             initialize(root)
             app = Desktop(window, str(root))
+            assert app.tabs.index("end") == 5
+            assert app.spatial_adapter.get() == "agy-work"
+            assert hasattr(app, "devspace_panel")
+            app.tabs.select(2)
             app.project_id.set("demo-site")
             assert "demo-site" in app.generate()
             app.copy_prompt()
@@ -990,10 +1642,8 @@ def main():
             app.toggle_demo()
             assert app.demo_active and app.project_id.get() == "demo-robot"
             assert verify(app.active_root(), "demo-robot") == ([], [])
-            app.skill_list.selection_set(0)
             app.quick_resume()
             assert "demo-robot" in window.clipboard_get()
-            assert "demo-review" in window.clipboard_get()
             app.mode.set("Compile task")
             app.provider.set("Codex")
             app.task_mode.set("Implementation")
@@ -1002,7 +1652,7 @@ def main():
             window.update()
             compiled = app.generate()
             assert "Target AI: Codex" in compiled and "Inspect fictional motor driver" in compiled
-            assert "demo-review" in compiled and "Run relevant permitted tests" in compiled
+            assert "Run relevant permitted tests" in compiled
             app.copy_prompt()
             assert window.clipboard_get() == compiled
             app.provider.set("Claude")
@@ -1021,7 +1671,7 @@ def main():
                 pass
             else:
                 raise AssertionError("Blank task must be rejected")
-            app.tabs.select(0)
+            app.tabs.select(2)
             app.search.set("missing")
             window.update()
             assert not app.tree.get_children()
@@ -1032,37 +1682,65 @@ def main():
             app.select_project()
             app.quick_resume()
             assert "demo-robot" in window.clipboard_get()
-            window.geometry("800x540")
+            window.geometry("920x600")
             for size in (10, 12, 16):
                 app.set_font(size)
-                for index in (0, 1):
+                for index in (0, 1, 2):
                     app.tabs.select(index)
                     window.update()
                     canvas, page, handle = app.page_views[index]
                     assert canvas.winfo_width() > 10 and canvas.winfo_height() > 10
                     assert int(float(canvas.itemcget(handle, "height"))) >= page.winfo_reqheight()
                     assert int(float(canvas.itemcget(handle, "width"))) >= page.winfo_reqwidth()
-                    widget = app.tree if index == 0 else app.prompt_text
-                    assert widget.winfo_width() > 10 and widget.winfo_height() > 10
+                assert app.tree.winfo_width() > 10 and app.prompt_text.winfo_height() > 10
             app.set_font(10)
-            app.tabs.select(6)
-            window.update()
-            app.feature_query.set("driver")
-            assert len(app.feature_rows) == 1
-            app.feature_list.selection_set(0)
-            app.show_feature()
-            app.copy_feature()
-            assert "Focus only on feature driver" in window.clipboard_get()
-            app.tabs.select(7)
-            event = save_calendar_event(app.active_root(),"Fictional appointment","2030-01-03",project="demo-robot")
+            app.tabs.select(3)
+            original_notes="First line\n"+"\n".join(f"• Long note {i}" for i in range(40))
+            event = save_calendar_event(app.active_root(),"Fictional appointment","2030-01-03",project="demo-robot",notes=original_notes)
             app.calendar_month=date(2030,1,1)
             app.refresh_calendar()
             window.update()
             assert app.calendar_tree.get_children() == (event["id"],)
+            assert app.calendar_notes.get("1.0","end-1c")==original_notes
+            assert str(app.calendar_notes.cget("state"))=="disabled"
+            assert app.calendar_notes.tag_ranges("bullet")
+            app.calendar_notes.event_generate("<Button-5>")
+            window.update()
+            assert app.calendar_notes.yview()[0]>0
+            app.calendar_notes.event_generate("<Button-4>")
+            window.update()
+            assert app.calendar_notes.yview()[0]==0
+            app.calendar_canvas.yview_moveto(0)
+            app.calendar_notes.yview_moveto(1)
+            app.calendar_notes.event_generate("<Button-5>")
+            window.update()
+            assert app.calendar_canvas.yview()[0]>0
+            app.calendar_canvas.yview_moveto(0)
+            next(w for w in app.calendar_grid.winfo_children() if isinstance(w,ttk.Button)).event_generate("<Button-5>")
+            window.update()
+            assert app.calendar_canvas.yview()[0]>0
             app.select_calendar_day("2030-01-04")
             assert not app.calendar_tree.get_children()
+            assert not app.calendar_notes.get("1.0","end-1c")
             app.select_calendar_day("2030-01-03")
+            assert app.calendar_notes.get("1.0","end-1c")==original_notes
             app.calendar_tree.selection_set(event["id"])
+            app.refresh_calendar()
+            assert app.calendar_tree.selection()==(event["id"],)
+            app.edit_calendar(event)
+            editor=next(w for w in window.winfo_children() if isinstance(w,tk.Toplevel))
+            form=editor.winfo_children()[0]
+            notes_frame=next(w for w in form.winfo_children() if isinstance(w,ttk.Frame))
+            notes=next(w for w in notes_frame.winfo_children() if isinstance(w,tk.Text))
+            assert editor.winfo_viewable() and editor.grab_current()==editor
+            assert notes.get("1.0","end-1c")==original_notes
+            notes.event_generate("<Button-5>")
+            window.update()
+            assert notes.yview()[0]>0
+            notes.insert("end","\nEdited")
+            next(w for w in form.winfo_children() if isinstance(w,ttk.Button) and w.cget("text")=="Save").invoke()
+            assert calendar_events(app.active_root())[0]["notes"]==original_notes+"\nEdited"
+            assert app.calendar_notes.get("1.0","end-1c")==original_notes+"\nEdited"
             app.calendar_status("done")
             assert calendar_events(app.active_root())[0]["status"]=="done"
             app.toggle_demo()

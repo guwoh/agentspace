@@ -46,6 +46,8 @@
 !/docs/DEVSPACE.vi.md
 !/scripts/test_desktop.py
 !/scripts/package_release.py
+!/scripts/spatial_bridge.py
+!/scripts/test_spatial_bridge.py
 !/.github/
 /.github/*
 !/.github/workflows/

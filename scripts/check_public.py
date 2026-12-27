@@ -20,6 +20,7 @@ ALLOWED = {
     "scripts/devspace_gui.py", "scripts/test_devspace_gui.py", "docs/DEVSPACE.vi.md",
     "docs/LOCAL_CLI.md", "templates/gemini-settings.json",
     "scripts/workspace_paths.py",
+    "scripts/spatial_bridge.py", "scripts/test_spatial_bridge.py",
 }
 PATTERNS = [
     ("local home path", re.compile(r"/(?:home|Users)/[^\s/<>]+")),
