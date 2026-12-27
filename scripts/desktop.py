@@ -796,21 +796,24 @@ class Desktop:
             return
         cwd, proj = self._resolve_active_project_cwd()
         pid = self.project_id.get().strip()
+        prev_pid = getattr(self, "_last_synced_spatial_pid", None)
         if pid and proj:
             self.spatial_project_label.configure(
                 text=f"Active project: {pid} ({proj['name']}) · {cwd}"
             )
-            self.spatial_cwd.set(cwd)
-            self.spatial_room_name.set(f"{pid} ({self.spatial_adapter.get()})")
+            if pid != prev_pid:
+                self._last_synced_spatial_pid = pid
+                self.spatial_cwd.set(cwd)
+                self.spatial_room_name.set(f"{pid} ({self.spatial_adapter.get()})")
         elif cwd:
             self.spatial_project_label.configure(
-                text=f"Active workspace: {cwd} (select a project in Projects tab to bind a project root)"
+                text=f"Active workspace: {cwd} (select a project in Projects & Prompt tab to bind a project root)"
             )
             if not self.spatial_cwd.get().strip():
                 self.spatial_cwd.set(cwd)
         else:
             self.spatial_project_label.configure(
-                text="Active project: (none selected — choose one in Projects tab or set a workspace path below)"
+                text="Active project: (none selected — choose one in Projects & Prompt tab or set a workspace path below)"
             )
 
     def browse_spatial_dir(self):
@@ -897,7 +900,12 @@ class Desktop:
         )
         self.refresh_spatial_tailscale()
         if updated.get("active"):
-            self.status.set(f"Tailscale Remote ON: {updated.get('url')}")
+            if updated.get("origin_added") and self.spatial_bridge.health(timeout=0.5) is not None:
+                self.status.set(
+                    f"Tailscale Remote ON: {updated.get('url')} (Restart Spatial Engine once to apply new origin)"
+                )
+            else:
+                self.status.set(f"Tailscale Remote ON: {updated.get('url')}")
         else:
             self.status.set("Tailscale Remote OFF (loopback only).")
 
@@ -1120,13 +1128,20 @@ class Desktop:
 
     def on_close(self):
         self.stop_spatial_polling()
-        if self.spatial_bridge._owned and self.spatial_bridge.health(timeout=0.5) is not None:
+        owned_alive = self.spatial_bridge._owned and (
+            (self.spatial_bridge._process is not None and self.spatial_bridge._process.poll() is None)
+            or self.spatial_bridge.health(timeout=0.5) is not None
+        )
+        if owned_alive:
             if messagebox.askyesno(
                 "Spatial Engine",
                 "Spatial Engine was started by AgentSpace Desktop. Stop it before exiting?",
                 parent=self.window,
             ):
-                self.spatial_bridge.stop_engine()
+                try:
+                    self.spatial_bridge.stop_engine()
+                except Exception:
+                    self.spatial_bridge._close_log_handle()
             else:
                 self.spatial_bridge._close_log_handle()
         else:
@@ -1290,7 +1305,7 @@ class Desktop:
         self.tree.selection_set("demo-robot")
         self.select_project()
         self.mode.set("Resume")
-        self.tabs.select(0)
+        self.tabs.select(2)
         self.status.set("Fictional demo. No AI connection needed; no private files changed.")
 
     def browse(self):
@@ -1339,7 +1354,7 @@ class Desktop:
             self.clear_task()
             self.new_root.set("")
             self.mode.set("Resume")
-        self.guide.configure(text=("DEMO • Fictional robot project. Try Start project, Generate & copy, history and context check. "
+        self.guide.configure(text=("DEMO • Fictional robot project. Try Start project, Generate & copy, and context check. "
                                    "No AI connection needed for this preview." if self.demo_active else
                                    "Select a project and click Start project. Copy the prompt into an authorized AI session."))
         if changed_workspace:
@@ -1470,7 +1485,7 @@ class Desktop:
         self.project_id.set(pid)
         self.new_root.set("")
         self.mode.set("New project")
-        self.tabs.select(1)
+        self.tabs.select(2)
         self.show_text(self.prompt_text, "")
         self.status.set("Enter the project root and generate a prompt. Registration happens on first explicit save.")
 
@@ -1685,13 +1700,14 @@ def main():
             window.geometry("920x600")
             for size in (10, 12, 16):
                 app.set_font(size)
-                for index in (0, 1, 2):
+                for index in (0, 1, 2, 3, 4):
                     app.tabs.select(index)
                     window.update()
-                    canvas, page, handle = app.page_views[index]
-                    assert canvas.winfo_width() > 10 and canvas.winfo_height() > 10
-                    assert int(float(canvas.itemcget(handle, "height"))) >= page.winfo_reqheight()
-                    assert int(float(canvas.itemcget(handle, "width"))) >= page.winfo_reqwidth()
+                    if index in app.page_views:
+                        canvas, page, handle = app.page_views[index]
+                        assert canvas.winfo_width() > 10 and canvas.winfo_height() > 10
+                        assert int(float(canvas.itemcget(handle, "height"))) >= page.winfo_reqheight()
+                        assert int(float(canvas.itemcget(handle, "width"))) >= page.winfo_reqwidth()
                 assert app.tree.winfo_width() > 10 and app.prompt_text.winfo_height() > 10
             app.set_font(10)
             app.tabs.select(3)

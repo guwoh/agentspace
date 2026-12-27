@@ -1,8 +1,10 @@
 """Tests for spatial_bridge.py and the Spatial Office tab in desktop.py."""
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -277,6 +279,39 @@ class SpatialOfficeDesktopUiTests(unittest.TestCase):
                 ]
                 app.render_spatial_rooms()
                 self.assertIn("Waiting: 1", app.spatial_rooms_summary.cget("text"))
+
+                # Regression: toggle_demo selects Projects & Prompt (tab index 2), not Control Hub (0)
+                app.toggle_demo()
+                self.assertEqual(app.tabs.index(app.tabs.select()), 2)
+                app.toggle_demo()
+
+                # Regression: IPv6 loopback URL is bracketed properly
+                ipv6_bridge = SpatialBridge(spatial_dir=None, port=47831, host="::1")
+                self.assertEqual(ipv6_bridge.base_url(), "http://[::1]:47831")
+
+                # Regression: tailscale_serve_status does not match unrelated loopback ports
+                unrelated_payload = json.dumps(
+                    {
+                        "Web": {
+                            "demo-host.example.internal:8443": {
+                                "Handlers": {"/": {"Proxy": "http://127.0.0.1:7676"}}
+                            }
+                        }
+                    }
+                )
+                with patch("spatial_bridge.shutil.which", return_value="/usr/bin/tailscale"):
+                    with patch(
+                        "spatial_bridge._tailscale_dns_name",
+                        return_value="demo-host.example.internal",
+                    ):
+                        with patch(
+                            "spatial_bridge.subprocess.run",
+                            return_value=subprocess.CompletedProcess(
+                                args=["tailscale"], returncode=0, stdout=unrelated_payload, stderr=""
+                            ),
+                        ):
+                            st = tailscale_serve_status(https_port=8443, target_port=47831)
+                            self.assertFalse(st["active"])
         finally:
             try:
                 window.destroy()

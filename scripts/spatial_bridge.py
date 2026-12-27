@@ -217,15 +217,16 @@ def find_compatible_node(min_version=MIN_NODE_VERSION):
             resolved = candidate.resolve()
         except OSError:
             continue
-        if resolved in seen or not resolved.is_file():
+        if resolved in seen or not candidate.is_file():
             continue
         seen.add(resolved)
-        ver = _node_version(resolved)
+        # Execute un-resolved candidate path so multicall shims (e.g. Volta) preserve argv[0]='node'
+        ver = _node_version(candidate)
         if ver is None:
             continue
         if ver[: len(min_version)] >= tuple(min_version):
-            return str(resolved)
-        incompatible.append((ver, str(resolved)))
+            return str(candidate)
+        incompatible.append((ver, str(candidate)))
 
     if incompatible:
         ver, path = incompatible[0]
@@ -304,7 +305,11 @@ def tailscale_serve_status(https_port=DEFAULT_TAILSCALE_HTTPS_PORT, target_port=
         }
 
     active = False
-    if proc.returncode == 0 and proc.stdout.strip():
+    error = None
+    if proc.returncode != 0:
+        detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+        error = detail or f"tailscale serve status exited with code {proc.returncode}"
+    elif proc.stdout.strip():
         try:
             data = json.loads(proc.stdout)
             web = data.get("Web") or {}
@@ -313,8 +318,16 @@ def tailscale_serve_status(https_port=DEFAULT_TAILSCALE_HTTPS_PORT, target_port=
                 if not str(host_key).endswith(suffix):
                     continue
                 handlers = (cfg or {}).get("Handlers") or {}
-                root_proxy = str((handlers.get("/") or {}).get("Proxy") or "")
-                if f":{target_port}" in root_proxy or root_proxy.startswith("http://127.0.0.1"):
+                root_proxy = str((handlers.get("/") or {}).get("Proxy") or "").strip()
+                if not root_proxy:
+                    continue
+                parsed_proxy = urllib.parse.urlsplit(root_proxy)
+                proxy_host = (parsed_proxy.hostname or "").lower()
+                try:
+                    proxy_port = parsed_proxy.port
+                except ValueError:
+                    proxy_port = None
+                if proxy_host in ("127.0.0.1", "localhost", "::1") and proxy_port == int(target_port):
                     active = True
                     if not url:
                         url = f"https://{host_key}/"
@@ -327,7 +340,7 @@ def tailscale_serve_status(https_port=DEFAULT_TAILSCALE_HTTPS_PORT, target_port=
         "active": active,
         "https_port": port_num,
         "url": url,
-        "error": None,
+        "error": error,
     }
 
 
@@ -359,7 +372,12 @@ def set_tailscale_serve(
         raise SpatialBridgeError(f"Failed to run tailscale serve: {exc}") from exc
 
     combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
-    if proc.returncode != 0 and ("access denied" in combined.lower() or "permission" in combined.lower()):
+    lower_out = combined.lower()
+    needs_elevation = proc.returncode != 0 and any(
+        kw in lower_out
+        for kw in ("access denied", "permission", "not permitted", "must be run as root", "operator")
+    )
+    if needs_elevation:
         pkexec = shutil.which("pkexec")
         if pkexec:
             try:
@@ -379,6 +397,10 @@ def set_tailscale_serve(
         raise SpatialBridgeError(f"Tailscale serve failed: {detail}")
 
     status = tailscale_serve_status(https_port=port_num, target_port=target_num)
+    if enable and not status.get("active"):
+        detail = combined.strip() or status.get("error") or "Serve did not report active status."
+        raise SpatialBridgeError(f"Tailscale serve did not activate: {detail}")
+    origin_added = False
     if enable and status.get("url"):
         origin = status["url"].rstrip("/")
         cfg = load_spatial_config(config_file)
@@ -386,6 +408,8 @@ def set_tailscale_serve(
         if origin not in origins:
             origins.append(origin)
             save_spatial_config(allowed_origins=origins, config_file=config_file)
+            origin_added = True
+    status["origin_added"] = origin_added
     return status
 
 
@@ -452,11 +476,13 @@ class SpatialBridge:
 
     def dashboard_url(self):
         port = self.port if self.port > 0 else DEFAULT_PORT
-        return f"http://{self.host}:{port}/"
+        host_fmt = f"[{self.host}]" if ":" in self.host else self.host
+        return f"http://{host_fmt}:{port}/"
 
     def base_url(self):
         port = self.port if self.port > 0 else DEFAULT_PORT
-        return f"http://{self.host}:{port}"
+        host_fmt = f"[{self.host}]" if ":" in self.host else self.host
+        return f"http://{host_fmt}:{port}"
 
     def _close_log_handle(self):
         if self._log_handle is not None:
@@ -489,7 +515,11 @@ class SpatialBridge:
         pid = None
         if self._process is not None and self._process.poll() is None:
             pid = self._process.pid
-        elif pid_record and _pid_alive(pid_record.get("pid")):
+        elif (
+            pid_record
+            and pid_record.get("port") in (None, self.port)
+            and _pid_alive(pid_record.get("pid"))
+        ):
             pid = pid_record.get("pid")
         return {
             "running": info is not None,
